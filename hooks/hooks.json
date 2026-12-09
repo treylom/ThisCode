@@ -23,11 +23,6 @@
           },
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/lib/bot-only.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/regression-self-check.sh\"",
-            "timeout": 3
-          },
-          {
-            "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/lib/bot-only.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/rule-router.sh\"",
             "timeout": 3
           }

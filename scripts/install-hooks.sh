@@ -55,7 +55,10 @@ fi
 SETTINGS="$HOME_DIR/.claude/settings.json"
 
 # 등록돼 있어야 하는 훅. 이 목록이 --verify 의 «기대값»이다.
-REQUIRED_HOOKS="bot-session-init.sh discord-slash-cmd.sh regression-self-check.sh rule-router.sh dispatch-room-gate.py meeting-stop-reread.sh reply-gate.sh"
+REQUIRED_HOOKS="bot-session-init.sh discord-slash-cmd.sh rule-router.sh dispatch-room-gate.py meeting-stop-reread.sh reply-gate.sh"
+# 뺀 훅 — 더 등록하지 않는다. 옛 설치가 settings.json 에 남긴 항목은 «옛 병합 잔존»으로 함께 걷어 낸다.
+#   regression-self-check.sh: 매 턴 같은 자가 점검 표를 넣는 의식이라 뺐다(2026-12).
+RETIRED_HOOKS="regression-self-check.sh"
 
 # ── 병합 엔진 선택 ──────────────────────────────────────────────────
 _engine() {
@@ -127,7 +130,7 @@ _json_ok() {
   esac
 }
 
-# 옛 병합 잔존 = settings.json 안에서 «이 제품의 훅 파일명»(REQUIRED_HOOKS 7개)을
+# 옛 병합 잔존 = settings.json 안에서 «이 제품의 훅 파일명»(REQUIRED_HOOKS 6개 + RETIRED_HOOKS)을
 #   `/hooks/<이름>`(Windows 는 `\hooks\<이름>`) 꼴로 가리키는 명령. 자를 «경로»가 아니라 «파일명»으로 잡는 이유:
 #   마켓 설치는 버전 디렉터리(…/thiscode/1.2.7/hooks/…)에 살아서, 1.3.0 으로 올린 뒤의
 #   PLUGIN_DIR 과 옛 항목의 경로가 서로 다르다 — 경로로 재면 옛 항목이 그대로 남아
@@ -136,7 +139,7 @@ _json_ok() {
 #   뒤따르는 문자를 따옴표·공백·끝으로 한정해 걸리지 않는다.
 _stale_re() {
   _n=""
-  for _h in $REQUIRED_HOOKS; do
+  for _h in $REQUIRED_HOOKS $RETIRED_HOOKS; do
     _e="$(printf '%s' "$_h" | command sed 's/\./\\./g')"
     _n="${_n}${_n:+|}${_e}"
   done
@@ -489,7 +492,6 @@ PATCH=$(cat <<EOF
     "UserPromptSubmit": [
       { "matcher": "", "hooks": [
         { "type": "command", "command": "bash '$PLUGIN_DIR_JSON/hooks/discord-slash-cmd.sh'", "timeout": 5 },
-        { "type": "command", "command": "bash '$PLUGIN_DIR_JSON/hooks/regression-self-check.sh'", "timeout": 3 },
         { "type": "command", "command": "bash '$PLUGIN_DIR_JSON/hooks/rule-router.sh'", "timeout": 3 }
       ] }
     ],

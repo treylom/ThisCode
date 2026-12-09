@@ -1,6 +1,6 @@
 ---
 name: install-hooks
-description: thiscode 훅 9종(등록 10건)의 등록 상태를 검사하고, 옛 병합 잔존을 정리한다 (hooks/hooks.json 없는 체크아웃에서는 예전처럼 ~/.claude/settings.json 에 안전 merge)
+description: thiscode 훅 8종(등록 9건)의 등록 상태를 검사하고, 옛 병합 잔존을 정리한다 (hooks/hooks.json 없는 체크아웃에서는 예전처럼 ~/.claude/settings.json 에 안전 merge)
 disable-model-invocation: true
 allowed-tools: Bash Read Write Edit AskUserQuestion
 ---
@@ -11,7 +11,7 @@ allowed-tools: Bash Read Write Edit AskUserQuestion
 
 이 호출의 구현은 본 `skills/install-hooks/SKILL.md`다. 별도의 `commands/install-hooks.md`는 제공하지 않는다.
 
-> 순정 Claude Code 에서 soul.md / WD memory / 슬래시 detect / 회귀 self-check 가 자동으로 도는 데 필요한 훅을 포함해 훅 9종(등록 10건)을 다룬다.
+> 순정 Claude Code 에서 soul.md / WD memory / 슬래시 detect 가 자동으로 도는 데 필요한 훅을 포함해 훅 8종(등록 9건)을 다룬다.
 > **플러그인을 깔면 훅은 이미 등록돼 있다** — 플러그인에 `hooks/hooks.json` 이 동봉되고 Claude Code 가 그걸 직접 싣는다.
 > 훅은 **봇 세션에서만**(`DISCORD_STATE_DIR` 이 있을 때만) 동작한다 — 일반 개발 세션에서는 래퍼가 아무 출력 없이 통과시킨다.
 > 그래서 이 스킬이 하는 일은 «검사 + 옛 병합 잔존 정리» 다. `hooks/hooks.json` 이 없는 체크아웃이면 예전처럼 `~/.claude/settings.json` 에 안전 merge 한다(기존 사용자 hook 보존).
@@ -25,7 +25,7 @@ $ARGUMENTS
 | 모드 | 조건 | 스크립트가 하는 일 |
 |---|---|---|
 | **플러그인 모드** (기본) | 플러그인 루트에 `hooks/hooks.json` 이 있다 | 병합하지 않는다. 옛 병합 방식으로 `~/.claude/settings.json` 에 남은 **같은** 훅만 지운다(안 지우면 한 번 일어난 일에 훅이 두 번 발화한다) + `--verify` 로 검사한다 |
-| **병합 모드** (fallback) | `hooks/hooks.json` 이 없다 | 예전 그대로 `~/.claude/settings.json` 에 훅 9종(등록 10건)을 안전 merge 한다 |
+| **병합 모드** (fallback) | `hooks/hooks.json` 이 없다 | 예전 그대로 `~/.claude/settings.json` 에 훅 8종(등록 9건)을 안전 merge 한다 |
 
 되돌리기는 `hooks/hooks.json` 하나를 지우는 것으로 끝난다 — 그러면 자동으로 병합 모드로 돌아간다.
 
@@ -44,28 +44,25 @@ $ARGUMENTS
 2. **UserPromptSubmit** → `discord-slash-cmd.sh`
    - 프롬프트 첫 줄 `/cmd` 매칭 → Skill 도구 invoke 강제
 
-3. **UserPromptSubmit** → `regression-self-check.sh`
-   - 4-gate self-check (Discord reply / 단정 표현 / single-grep / skill invoke) 매 응답 전 환기
+3. **UserPromptSubmit** → `rule-router.sh`
+   - 프롬프트 task-type 키워드 매칭 → 해당 rule 핵심 게이트 자동 주입 (Layer-1 enforcement, docs/rules-system.md). fail-open(무매칭/jq부재 → 무출력)
 
-4. **UserPromptSubmit** → `rule-router.sh`
-   - 프롬프트 task-type 키워드 매칭 → 해당 rule 핵심 게이트 자동 주입 (Layer-1 enforcement, docs/rules-system.md). 정적 self-check 보완 — 상황 매칭이라 무뎌지지 않음. fail-open(무매칭/jq부재 → 무출력)
-
-5. **PreToolUse** → `dispatch-room-gate.py`
+4. **PreToolUse** → `dispatch-room-gate.py`
    - 최상위 채널에서 다른 봇에게 일을 시키는 답장을 막는다(발주는 전용 스레드에서) — 설정 파일이 없으면 비활성(그대로 통과)
 
-6. **PreToolUse** → `discord-readability-gate.py`
+5. **PreToolUse** → `discord-readability-gate.py`
    - 줄바꿈 없이 350자 이상인 덩어리, 코드 블록 밖에서 ` · ` 5개 이상으로 이은 300자 이상 줄이나 600자 이상 줄이 든 Discord 답장을 막는다(코드 블록 안 줄은 줄 검사에서 뺀다)
    - 표처럼 줄바꿈이 뜻을 바꿀 때만 보내는 쪽이 `--allow-once "<사유>"` 로 한 번 통과(1회용 · 10분 안 · 기록 남음)
 
-7. **PreToolUse** + **Stop** → `slack-heartbeat-hook.py` (등록 2건)
+6. **PreToolUse** + **Stop** → `slack-heartbeat-hook.py` (등록 2건)
    - 봇이 Slack 인바운드를 처리하는 동안 스레드의 「작업 중」 말풍선을 10초마다 갱신한다(`slack_heartbeat_daemon.py` 와 함께)
    - 봇별 Slack `.env` 가 없으면 아무것도 하지 않는다 · 30분 넘은 인바운드는 무시
 
-8. **Stop** → `meeting-stop-reread.sh`
+7. **Stop** → `meeting-stop-reread.sh`
    - active meeting 이 열려 있는 봇 세션이면 종료 전 회의 state 재독을 요청
    - active meeting 없음 / 일반 개발 세션 / 재귀 Stop = fail-open allow-stop
 
-9. **Stop** → `reply-gate.sh`
+8. **Stop** → `reply-gate.sh`
    - Discord 로 온 요청인데 답장 도구를 한 번도 안 쓰고 턴을 끝내려 하면 막는다 —
      터미널에만 찍힌 출력은 사용자에게 **도달하지 않는다**
    - Discord 턴이 아니면 fail-open(그대로 통과)
@@ -223,7 +220,7 @@ python3 "$PLUGIN_DIR/hooks/dispatch-room-gate.py" --probe
 
 ## 관련 자원
 
-- hooks 본문: [bot-session-init.sh](../../hooks/bot-session-init.sh) / [discord-slash-cmd.sh](../../hooks/discord-slash-cmd.sh) / [regression-self-check.sh](../../hooks/regression-self-check.sh) / [stop-debug-surface.sh](../../hooks/stop-debug-surface.sh) (opt-in)
+- hooks 본문: [bot-session-init.sh](../../hooks/bot-session-init.sh) / [discord-slash-cmd.sh](../../hooks/discord-slash-cmd.sh) / [stop-debug-surface.sh](../../hooks/stop-debug-surface.sh) (opt-in)
 - active meeting Stop reread(선택): [meeting-stop-reread.sh](../../hooks/meeting-stop-reread.sh) — bot session + active meeting + non-recursive Stop 일 때만 `{"decision":"block","reason":<재독 지시>}` (Stop 엔 hookSpecificOutput 변형 없음), 그 외 fail-open(빈 stdout + exit 0).
 - DISCORD_STATE_DIR 구조: [discord-state-dir-README.md](../../templates/discord-state-dir-README.md)
 - 첫 봇 생성: [create-bot](../create-bot/SKILL.md)

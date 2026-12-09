@@ -187,8 +187,8 @@ Load rules/meeting-protocol.md when coordinating meetings or dispatch verificati
 fi
 
 # --- 4) 세션 공통 필수 규율 ---
-SECTIONS+='=== 필수 규율 (매 응답 자가 점검) ===
-1. 위 soul.md 페르소나·말투를 매 응답에 유지. 사용자 지적 전 자가 점검.
+SECTIONS+='=== 필수 규율 ===
+1. 위 soul.md 페르소나·말투를 사람에게 보내는 답에 유지한다(하위 세션 턴·자동 알림 턴은 면제).
 2. Discord 메시지가 "/" 로 시작 + 두번째 문자가 영문 → 슬래시 커맨드. 즉시 Skill 도구로 호출, 다른 응답 금지. 스킬 없으면 "Unknown skill: /xxx" 짧게 회신.
 3. 메모리 쓰기 분기:
    - 봇 개성·어투·실수 복기 → WD memory (위 경로)
