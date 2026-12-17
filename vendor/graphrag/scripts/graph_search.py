@@ -26,10 +26,12 @@ _PROJECT_DIR = _Path(__file__).resolve().parents[3]
 _DEFAULT_DB = str(_PROJECT_DIR / ".team-os/graphrag/index/vault_graph.db")
 
 import json
+import math
 import os
 import re
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1272,6 +1274,9 @@ DEFAULT_ENTITY_WEIGHT: float = float(os.environ.get("GRAPHRAG_ENTITY_WEIGHT", "0
 DEFAULT_CONCEPT_WEIGHT: float = float(os.environ.get("GRAPHRAG_CONCEPT_WEIGHT", "0.10"))
 DEFAULT_INDEX_DIR: str = ".team-os/graphrag/index"
 RRF_K: int = 60
+# 2026-12-17 (KM 2.0.2): cap on the sum of first-stage structural boosts (see hybrid_search). Value = the
+# strongest cap that kept hit@5 >= 21 in an earlier boost-cap sweep (0.03).
+_STRUCT_BOOST_CAP: float = float(os.environ.get("GRAPHRAG_STRUCT_BOOST_CAP", "0.03"))
 _QUERY_SPLIT_PATTERN = re.compile(
     r"\s*(?:,|/|;)\s*|\s+(?:and|or|와|및|그리고|과)\s+",
     re.IGNORECASE,
@@ -1288,6 +1293,298 @@ _QUERY_STOPWORDS = {
 
 _cross_encoder = None
 _cross_encoder_lock = threading.Lock()
+
+
+_KURE_REPO_ID = "nlpai-lab/KURE-Reranker-nano"
+
+
+def _reranker_model_id() -> str:
+    return os.environ.get("GRAPHRAG_RERANKER_MODEL", "BAAI/bge-reranker-base")
+
+
+def kure_model_path() -> str | None:
+    """Resolve the POST model without network; the GET reranker is independent."""
+    configured = os.environ.get("GRAPHRAG_KM_RERANKER_MODEL")
+    if configured is None:
+        inline = _Path(_reranker_model_id())
+        # Compatibility with installations already using the KURE HF snapshot for GET.
+        if inline.parent.name == "snapshots" and inline.parent.parent.name == "models--nlpai-lab--KURE-Reranker-nano":
+            configured = str(inline)
+        else:
+            configured = _KURE_REPO_ID
+    if configured == _KURE_REPO_ID:
+        try:
+            from huggingface_hub import try_to_load_from_cache
+        except ImportError:
+            return None
+        cached = try_to_load_from_cache(_KURE_REPO_ID, "config.json")
+        if not isinstance(cached, str):
+            return None
+        path = _Path(cached).parent
+    else:
+        # An explicit local path is the operator's choice of KURE weights, not another hub ID.
+        if not configured:
+            return None
+        path = _Path(configured).expanduser()
+    if not all((path / file).is_file() for file in ("config.json", "tokenizer.json", "model.safetensors")):
+        return None
+    return str(path.resolve())
+
+
+_kure_encoder = None
+_kure_encoder_path = None
+_predict_lock = threading.Lock()
+
+
+def _predict_fixed_shapes(encoder, pairs: list[tuple[str, str]], **kwargs):
+    """CrossEncoder.predict with a small, fixed set of input shapes on Apple MPS.
+
+    KM 2.0.2: sentence-transformers pads each batch to its own longest pair, so every request
+    brings new (batch, length) shapes and MPS keeps memory for each one — torch.mps.driver_allocated_memory grew
+    ~2 GB per 75-pair call while the live tensors stayed at 0.6 GB, and empty_cache() did not return it; with the
+    same inputs every call it stopped at 4.0 GB. Here each pair goes to a power-of-two length bucket (>= 128, capped
+    at the model maximum — no extra truncation) and each bucket runs in batches of GRAPHRAG_RERANK_BATCH_TOKENS //
+    length rows (filler rows dropped), so there is one shape per bucket and only a handful ever occur.
+    Scores come back in the caller's order. GRAPHRAG_RERANK_FIXED_SHAPES: auto (default, MPS only) · 1 · 0.
+    """
+    mode = os.environ.get("GRAPHRAG_RERANK_FIXED_SHAPES", "auto").strip().lower()
+    device = getattr(getattr(encoder, "device", None), "type", "")
+    if not pairs or mode in ("0", "off", "false") or (mode not in ("1", "on", "true") and device != "mps"):
+        return encoder.predict(pairs, **kwargs)
+    import numpy as _np
+
+    budget = max(128, _env_int("GRAPHRAG_RERANK_BATCH_TOKENS", 4096))
+    try:
+        module = encoder[0]
+        module.processing_kwargs
+    except (TypeError, IndexError, KeyError, AttributeError):
+        # sentence-transformers < 5 has no module list / processing_kwargs:
+        # score with the plain predict rather than fail the search — shapes are not fixed on that version.
+        return encoder.predict(pairs, **kwargs)
+    limit = int(getattr(encoder, "max_seq_length", 0) or 512)
+    tokenizer = encoder.tokenizer
+
+    def bucket_of(n):
+        b = 128
+        while b < n:
+            b *= 2
+        return min(b, limit)
+
+    scores = [None] * len(pairs)
+    with _predict_lock:  # the GET and POST paths may share one encoder: measure and predict under the same lock
+        lengths = [len(tokenizer(q, d, truncation="longest_first", max_length=limit)["input_ids"]) for q, d in pairs]
+        groups: dict[int, list[int]] = {}
+        for i, n in enumerate(lengths):
+            groups.setdefault(bucket_of(n), []).append(i)
+        old = module.processing_kwargs
+        try:
+            for bucket in sorted(groups):
+                # One fixed (batch, length) shape per bucket: batch x length aims at the token budget (a bucket longer
+                # than the budget runs one pair per batch), so a long bucket does not hold a huge buffer
+                # (16 x 2048 took ~15 GB footprint on MPS in the repro).
+                batch = max(1, budget // bucket)
+                text = dict(old.get("text") or {}, padding="max_length", max_length=bucket, truncation="longest_first")
+                module.processing_kwargs = {**old, "text": text}
+                idx_all = groups[bucket]
+                for start in range(0, len(idx_all), batch):
+                    idx = idx_all[start:start + batch]
+                    rows = [pairs[i] for i in idx]
+                    rows += [rows[-1]] * (batch - len(rows))
+                    out = encoder.predict(rows, batch_size=batch, **kwargs)
+                    for k, i in enumerate(idx):
+                        scores[i] = out[k]
+        finally:
+            module.processing_kwargs = old
+    return _np.asarray(scores)
+
+
+def _tokenizer_json_for(model_id: str) -> str | None:
+    """The model's own tokenizer.json (local folder or HF cache), without network."""
+    local = _Path(model_id).expanduser()
+    if local.is_dir():
+        candidate = local / "tokenizer.json"
+        return str(candidate) if candidate.is_file() else None
+    try:
+        from huggingface_hub import try_to_load_from_cache
+    except ImportError:
+        return None
+    cached = try_to_load_from_cache(model_id, "tokenizer.json")
+    return cached if isinstance(cached, str) else None
+
+
+def _restore_post_processor(encoder, model_id: str) -> bool:
+    """Put back the special-token template the model ships in tokenizer.json when the loaded one differs.
+
+    KM 2.0.2: transformers 5.6.2 loads KURE-Reranker-nano as a BertTokenizer and
+    rebuilds its pair template as [CLS]=5 … [SEP]=3, while the model was trained with <s>=0 … </s>=1 (tokenizer.json).
+    The README pair then scores -6.48 instead of +6.39. The benchmark reranker already loads
+    tokenizer.json itself; this is the product engine's smaller equivalent (same input ids). Models whose template
+    already matches (bge-reranker-base, XLM-R) are left untouched. Accepts an encoder or a bare tokenizer.
+    Returns True when it restored.
+    """
+    tok = getattr(encoder, "tokenizer", encoder)
+    backend = getattr(tok, "backend_tokenizer", None)
+    path = _tokenizer_json_for(model_id)
+    if backend is None or path is None:
+        return False
+    try:
+        from tokenizers import Tokenizer  # type: ignore
+        shipped = Tokenizer.from_file(path).post_processor
+    except Exception:
+        return False
+    if shipped is None or (backend.post_processor is not None
+                           and shipped.__getstate__() == backend.post_processor.__getstate__()):
+        return False
+    backend.post_processor = shipped
+    return True
+
+
+# Tokenizer fingerprint, same formula and pair as the benchmark reranker:
+# input ids of one fixed pair -> json.dumps (default separators) -> sha256 hex, first 16. Only listed models are checked.
+TOK_PROBE_PAIR = ("옵시디언 볼트에서 그래프 검색 서버를 다시 켜는 방법",
+                  "그래프 검색 서버는 볼트 설정 파일의 포트를 확인한 뒤 실행 대본으로 다시 켭니다. 켠 뒤에는 상태 주소로 응답을 확인합니다.")
+TOK_PROBE_EXPECT = {"nlpai-lab/KURE-Reranker-nano": "d81e3018b0e8a9e1"}
+_TOKENIZER_STATUS: dict[str, dict[str, Any]] = {}
+_TOKENIZER_STATUS_LOCK = threading.Lock()
+
+
+class KureTokenizerMismatch(ImportError):
+    """The KURE tokenizer does not produce the expected ids: KURE reranking is switched off (the server stays up)."""
+
+
+def tok_probe(tok, max_length: int = 8192) -> str:
+    import hashlib
+
+    ids = tok(TOK_PROBE_PAIR[0], TOK_PROBE_PAIR[1], truncation=True, max_length=max_length)["input_ids"]
+    return hashlib.sha256(json.dumps([int(i) for i in ids]).encode()).hexdigest()[:16]
+
+
+KURE_PROBE_EXPECT = TOK_PROBE_EXPECT["nlpai-lab/KURE-Reranker-nano"]
+
+
+def _probe_expect(model_id: str) -> str | None:
+    """Expected fingerprint by model name (hub id or HF-cache path). Role-based callers pass KURE's value directly."""
+    text = str(model_id).replace("models--nlpai-lab--", "nlpai-lab/")
+    for repo, want in TOK_PROBE_EXPECT.items():
+        if repo in text:
+            return want
+    return None
+
+
+def _set_status(key: str, status: dict[str, Any]) -> None:
+    with _TOKENIZER_STATUS_LOCK:
+        old = _TOKENIZER_STATUS.get(key)
+        if old is not None and old.get("source") == "encoder" and status.get("source") != "encoder":
+            return  # the check on the real encoder wins over the tokenizer-only check
+        _TOKENIZER_STATUS[key] = status
+
+
+def _check_tokenizer(tok, model_id: str, want: str | None, source: str) -> dict[str, Any]:
+    """Record st_path · tok_class · tok_probe · tok_probe_expect · state for /health; raise KureTokenizerMismatch on a mismatch.
+
+    state: match · mismatch · unchecked (model not in the table — e.g. bge-reranker-base). ok = True · False · None.
+    """
+    status = {"model": str(model_id), "source": source, "st_path": "cross_encoder+tokenizer_json_post_processor",
+              "tok_class": type(tok).__name__, "tok_probe": None, "tok_probe_expect": want,
+              "state": "unchecked", "ok": None}
+    if want is not None:
+        status["tok_probe"] = tok_probe(tok)
+        status["ok"] = status["tok_probe"] == want
+        status["state"] = "match" if status["ok"] else "mismatch"
+    _set_status(str(model_id), status)
+    if status["ok"] is False:
+        print("[graphrag] KURE rerank off: tokenizer fingerprint %s != expected %s (%s)"
+              % (status["tok_probe"], want, model_id), file=sys.stderr, flush=True)
+        raise KureTokenizerMismatch("tokenizer fingerprint %s != %s" % (status["tok_probe"], want))
+    return status
+
+
+def kure_tokenizer_status() -> dict[str, Any] | None:
+    """The KURE tokenizer check for /health and GET (cached per path; None when KURE is not configured).
+
+    The model at kure_model_path() plays the KURE role, so it is checked against KURE's fingerprint whatever its path
+    is called. A tokenizer that does not load is "unverified" (ok None) — not usable until the encoder is checked.
+    """
+    path = kure_model_path()
+    if path is None:
+        return None
+    with _TOKENIZER_STATUS_LOCK:
+        known = _TOKENIZER_STATUS.get(path)
+    if known is not None:
+        return known
+    try:
+        from transformers import AutoTokenizer  # type: ignore
+        tok = AutoTokenizer.from_pretrained(path, local_files_only=True)
+        _restore_post_processor(tok, path)
+        return _check_tokenizer(tok, path, KURE_PROBE_EXPECT, "tokenizer")
+    except KureTokenizerMismatch:
+        pass
+    except Exception as exc:  # recorded once (no retry per request)
+        _set_status(path, {"model": path, "source": "tokenizer", "st_path": None, "tok_class": None, "tok_probe": None,
+                           "tok_probe_expect": KURE_PROBE_EXPECT, "state": "unverified", "ok": None,
+                           "error": type(exc).__name__})
+    with _TOKENIZER_STATUS_LOCK:
+        return _TOKENIZER_STATUS.get(path)
+
+
+def _is_kure_role(model_id: str) -> bool:
+    kure = kure_model_path()
+    try:
+        same = kure is not None and _Path(model_id).expanduser().resolve() == _Path(kure)
+    except OSError:
+        same = False
+    return same or _probe_expect(model_id) is not None
+
+
+def _load_cross_encoder(model_id: str, *, kure: bool = False, **kwargs):
+    """The one place that builds a CrossEncoder (GET first-stage rerank and POST /api/rerank).
+
+    Restores the shipped special-token template, then checks the tokenizer fingerprint when the model plays the KURE
+    role (kure=True, or it is the configured KURE path, or its name is in the table); a mismatch raises
+    KureTokenizerMismatch (an ImportError: callers already fall back to "no reranker").
+    """
+    from sentence_transformers import CrossEncoder  # type: ignore
+
+    want = KURE_PROBE_EXPECT if (kure or _is_kure_role(model_id)) else _probe_expect(model_id)
+    with _TOKENIZER_STATUS_LOCK:
+        known = _TOKENIZER_STATUS.get(str(model_id))
+    if known is not None and known.get("ok") is False:
+        raise KureTokenizerMismatch("tokenizer fingerprint %s != %s" % (known["tok_probe"], known["tok_probe_expect"]))
+    encoder = CrossEncoder(model_id, **kwargs)
+    _restore_post_processor(encoder, model_id)
+    _check_tokenizer(encoder.tokenizer, model_id, want, "encoder")
+    return encoder
+
+
+def clear_kure_state() -> None:
+    """Forget the KURE encoder and every tokenizer check (/reload)."""
+    global _kure_encoder, _kure_encoder_path
+    _kure_encoder = None
+    _kure_encoder_path = None
+    with _TOKENIZER_STATUS_LOCK:
+        _TOKENIZER_STATUS.clear()
+
+
+def predict_kure_logits(query: str, documents: list[str]) -> list[float]:
+    """The API's pure KURE signal, without activation or structural scores."""
+    from sentence_transformers import CrossEncoder  # type: ignore
+    from torch.nn import Identity
+
+    path = kure_model_path()
+    if path is None:
+        raise ImportError("local KURE weights unavailable")
+    global _kure_encoder, _kure_encoder_path
+    if _Path(_reranker_model_id()).expanduser().resolve() == _Path(path):
+        encoder = _get_cross_encoder()
+    else:
+        with _cross_encoder_lock:
+            if _kure_encoder is None or _kure_encoder_path != path:
+                _kure_encoder = _load_cross_encoder(path, kure=True, local_files_only=True)
+                _kure_encoder_path = path
+            encoder = _kure_encoder
+    return _predict_fixed_shapes(
+        encoder, [(query, doc) for doc in documents], activation_fn=Identity(),
+    ).tolist()
 
 
 def _get_cross_encoder():
@@ -1311,7 +1608,7 @@ def _get_cross_encoder():
             # R9: Upgraded MiniLM→bge-reranker-base for multilingual (Korean) content
             # 2026-06-16 (researcher autoresearch R-B1): reranker model env-configurable for
             # isolated bake-off (default unchanged = no live behavior change).
-            _model_id = os.environ.get("GRAPHRAG_RERANKER_MODEL", "BAAI/bge-reranker-base")
+            _model_id = _reranker_model_id()
             # 2026-06-16 (researcher R-B2): empirically the current sentence-transformers
             # defaults BOTH bge-reranker-base AND v2-m3 to Sigmoid (relevant pair ~0.001
             # for base) — so the L1248 "raw logits" comment is stale and the live pipeline
@@ -1320,9 +1617,9 @@ def _get_cross_encoder():
             # raw-logit mode (default off = exact current Sigmoid behavior, live 8400 safe).
             if os.environ.get("GRAPHRAG_RERANKER_RAW_LOGITS", "0") == "1":
                 import torch  # type: ignore
-                _cross_encoder = CrossEncoder(_model_id, activation_fn=torch.nn.Identity())
+                _cross_encoder = _load_cross_encoder(_model_id, activation_fn=torch.nn.Identity())
             else:
-                _cross_encoder = CrossEncoder(_model_id)
+                _cross_encoder = _load_cross_encoder(_model_id)
     return _cross_encoder
 
 
@@ -1664,6 +1961,93 @@ def clear_hybrid_cache() -> None:
     # v2.3.3: lock wrap — concurrent /api/search + /reload TOCTOU 차단
     with _HYBRID_CACHE_LOCK:
         _HYBRID_CACHE.clear()
+
+
+# 2026-12-17 (KM 2.0.2): rows must point at a note. Entities created from wikilink targets carry no
+# source_note (their name is the target file stem), so a client that keys on source_note (KM 2.0 km_deep)
+# dropped 27-36 of them per query (measured on KM 2.0.1). Resolve such rows to the note whose file stem equals the
+# entity name (unique stems only), then drop rows still without a note before
+# the top_k slice, and keep one row per note (the KM 2.0 search contract returns one row per note).
+# Off switch: GRAPHRAG_NOTE_ROWS=0 restores the old entity rows exactly.
+_NOTE_STEM_CACHE: dict[str, dict[str, str]] = {}
+
+
+def _note_path_by_stem(conn: "sqlite3.Connection") -> dict[str, str]:
+    import unicodedata as _ud
+
+    try:
+        db_file = conn.execute("PRAGMA database_list").fetchone()[2] or ""
+        n_ent = conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
+    except Exception:
+        return {}
+    try:
+        n_notes = conn.execute("SELECT COUNT(*) FROM note_graph_state").fetchone()[0]
+    except Exception:
+        n_notes = -1
+    key = "%s:%s:%s" % (db_file, n_ent, n_notes)  # a rebuilt index (new entity count) gets a fresh map
+    cached = _NOTE_STEM_CACHE.get(key)
+    if cached is not None:
+        return cached
+    # Every indexed note file: entities that carry a note path, plus note_graph_state
+    # (notes whose only entity is a link-target concept with no source_note — e.g. a
+    # concept note named after its own title — are listed only there).
+    srcs: list[str] = [
+        r[0] for r in conn.execute(
+            "SELECT DISTINCT source_note FROM entities WHERE source_note IS NOT NULL AND source_note != ''"
+        )
+    ]
+    try:
+        srcs += [
+            r[0] for r in conn.execute(
+                "SELECT note_path FROM note_graph_state WHERE note_path IS NOT NULL AND note_path != ''"
+            )
+        ]
+    except Exception:
+        pass  # older index without note_graph_state
+    seen: dict[str, set[str]] = {}
+    for src in srcs:
+        src = _ud.normalize("NFC", str(src))
+        stem = src.rsplit("/", 1)[-1]
+        if stem.endswith(".md"):
+            stem = stem[:-3]
+        seen.setdefault(stem, set()).add(src)
+    out = {stem: next(iter(paths)) for stem, paths in seen.items() if len(paths) == 1}
+    _NOTE_STEM_CACHE[key] = out
+    return out
+
+
+def _note_rows(conn: "sqlite3.Connection | None", scored: list[dict]) -> list[dict]:
+    """Fill empty source_note from the file-stem map, drop note-less rows, keep the first row per note."""
+    if conn is None or os.environ.get("GRAPHRAG_NOTE_ROWS", "1") == "0":
+        return scored
+    import unicodedata as _ud
+
+    stems = _note_path_by_stem(conn)
+    out: list[dict] = []
+    for row in scored:
+        src = str(row.get("source_note") or "").strip()
+        if src in ("", "None"):
+            src = stems.get(_ud.normalize("NFC", str(row.get("entity") or "").strip()), "")
+            if not src:
+                continue
+            row["source_note"] = src
+            row["source_note_from"] = "stem"
+        out.append(row)
+    return out
+
+
+def _dedupe_by_note(rows: list[dict]) -> list[dict]:
+    if os.environ.get("GRAPHRAG_NOTE_ROWS", "1") == "0":
+        return rows
+    seen: set[str] = set()
+    out: list[dict] = []
+    for row in rows:
+        src = str(row.get("source_note") or "")
+        if src in seen:
+            continue
+        seen.add(src)
+        out.append(row)
+    return out
 
 
 def hybrid_search(
@@ -2104,7 +2488,14 @@ def hybrid_search(
         phrase_boost = _EXACT_PHRASE_BOOST if phrase_matched and p_rank is not None else 0.0
 
         additive_boost_total = min(moc_boost + multi_channel_boost + rel_strength_boost, 0.03)
-        boosted_rrf = rrf + centrality_boost + additive_boost_total + alias_boost + phrase_boost
+        # 2026-12-17 (KM 2.0.2): port of the boost cap from an earlier GraphRAG repair:
+        # the structural boosts are tie-breakers,
+        # so their *sum* is capped at RRF scale. Before, centrality (<=0.02) + additive (<=0.03) could add 0.05 to a
+        # candidate whose whole retrieval signal was ~0.005 (dense rank 1 x weight 0.3 / 61), so MOC hubs held the
+        # top 5. alias/phrase boosts stay outside the cap (exact user-authored matches, not structure).
+        # Rollback: GRAPHRAG_STRUCT_BOOST_CAP=0.05 restores the old sum exactly.
+        struct_boost_total = min(centrality_boost + additive_boost_total, _STRUCT_BOOST_CAP)
+        boosted_rrf = rrf + struct_boost_total + alias_boost + phrase_boost
 
         scored.append({
             "entity": name,
@@ -2134,6 +2525,7 @@ def hybrid_search(
             "qe_intent": qe_intent,
         })
 
+    scored = _note_rows(conn, scored)
     scored.sort(
         key=lambda x: (
             -x["score"],
@@ -2152,6 +2544,7 @@ def hybrid_search(
     # GRAPHRAG_RERANK_FUSION so a deeper slice can surface base-ranked golds (Q04/Q08) without
     # the reranker displacing well-base-ranked golds (Q09/Q12/Q13/Q24).
     rerank_slice_size = top_k * int(os.environ.get("GRAPHRAG_RERANK_SLICE_MULT", "2"))
+    scored = _dedupe_by_note(scored)
     results = scored[:rerank_slice_size]
 
     # Guarantee top sparse match is included (FTS5 precision > centrality popularity)
@@ -2180,6 +2573,23 @@ def hybrid_search(
 # ---------------------------------------------------------------------------
 # Reranker (cross-encoder)
 # ---------------------------------------------------------------------------
+
+def _pure_confidence_level(ce_score: float) -> dict[str, str]:
+    """KM 2.0.2: confidence for the pure (CE-only) order. The legacy bands (6.5/3.5/1.0) assumed CE + structural
+    boosts, so every pure score (0..1 Sigmoid, or a raw logit) fell into very_low. Here the CE score is read as a
+    relevance probability (a score outside 0..1 is taken as a raw logit and goes through the logistic function
+    first; a score inside 0..1 is read as a probability as is) with bands 0.8 / 0.5 / 0.2."""
+    p = float(ce_score)
+    if not 0.0 <= p <= 1.0:
+        p = 1.0 / (1.0 + math.exp(-max(-60.0, min(60.0, p))))
+    if p > 0.8:
+        return {"level": "high", "label": "높은 확신", "emoji": "🟢"}
+    if p > 0.5:
+        return {"level": "medium", "label": "관련 추정", "emoji": "🟡"}
+    if p > 0.2:
+        return {"level": "low", "label": "약한 연관", "emoji": "🟠"}
+    return {"level": "very_low", "label": "최소 관련", "emoji": "🔴"}
+
 
 def _confidence_level(rerank_score: float) -> dict[str, str]:
     """Map adjusted rerank score to a human-readable confidence indicator.
@@ -2235,7 +2645,33 @@ def rerank(
             parts.append(c["description"])
         pairs.append((query, " ".join(parts).strip()))
 
-    scores = ce.predict(pairs)
+    scores = _predict_fixed_shapes(ce, pairs)
+
+    # 2026-12-17 (KM 2.0.2): how the cross-encoder score is combined with structure.
+    #   pure   (default) = benchmark search server behaviour: order by the raw
+    #            CE score only, ties keep the base order, no structural boosts, no negative-score cut.
+    #   capped = drop the +2.5 MOC boost and the -5.0 paragraph penalty and clamp the
+    #            sum of the remaining structural terms to a tie-breaker (|boost| <= GRAPHRAG_RERANK_BOOST_CAP, 0.05).
+    #   legacy = previous behaviour (CE + structural boosts, negative CE cut keeping 3) — rollback only.
+    # Why: with a Sigmoid CE (bge-reranker-base, 0..1) the +2.5/+2.0 boosts always won, so MOC notes filled the
+    # top 5; with a raw-logit CE (KURE-Reranker-nano, mostly < 0) the negative cut kept only 3 results.
+    mode = os.environ.get("GRAPHRAG_RERANK_MODE", "pure").strip().lower()
+    if mode not in ("pure", "capped", "legacy"):
+        mode = "pure"
+    if mode == "pure":
+        order = sorted(range(len(candidates)), key=lambda i: (-float(scores[i]), i))
+        results = []
+        for i in order[:top_k]:
+            result = dict(candidates[i])
+            result["rerank_score"] = float(scores[i])
+            result["adj_score"] = float(scores[i])
+            result["alias_boost"] = 0.0
+            result["phrase_boost"] = 0.0
+            result["rerank_mode"] = "pure"
+            result["confidence"] = _pure_confidence_level(float(scores[i]))
+            results.append(result)
+        return results
+    boost_cap = _env_float("GRAPHRAG_RERANK_BOOST_CAP", 0.05)
 
     # Combine cross-encoder score with structural signals
     adjusted = []
@@ -2251,7 +2687,7 @@ def rerank(
         # use hyphens. Raw CE favors paragraphs topically, so a -5.0 adj is needed
         # to push them below MOCs that had CE ~3-5 points lower.
         entity_name = candidate.get("entity", "")
-        if entity_name.count(" ") >= 3:
+        if entity_name.count(" ") >= 3 and mode == "legacy":
             adj -= 5.0
             candidate["paragraph_penalty"] = True
         # Centrality boost: hub nodes get reranker protection
@@ -2260,7 +2696,7 @@ def rerank(
         adj += min(centrality * 5, 1.0)  # R53 apr13: multiplier 10→5 (gentler centrality contribution)
         # MOC boost: explicit hub note protection
         # R15 apr13: 1.5→2.5 to push Q13/Q14 gold MOCs from pos 2 → pos 1
-        if "MOC" in candidate.get("entity", ""):
+        if "MOC" in candidate.get("entity", "") and mode == "legacy":
             adj += 2.5
         # R16 apr13: reward exact query-token overlap with hyphen/space-delimited entity name segments.
         # R21a DISCARD: dict over/under-selection broke even on top-1 (Q13 gain = elsewhere loss)
@@ -2323,6 +2759,8 @@ def rerank(
         ):
             phrase_boost = _EXACT_PHRASE_RERANK_BOOST
             adj += phrase_boost
+        if mode == "capped":
+            adj = float(ce_score) + max(-boost_cap, min(boost_cap, adj - float(ce_score)))
         adjusted.append((candidate, float(ce_score), adj, alias_boost, phrase_boost))
 
     # 2026-06-16 (researcher R-B2): rank-fusion of base-RRF order + reranker order.
@@ -2331,7 +2769,10 @@ def rerank(
     # Pure-adj sort throws away the base signal. Fusion hedges: a gold at base_rank 0
     # but rerank_rank 15 still gets lifted by the base term. Env-gated, default off =
     # current pure-adj behavior unchanged (live 8400 safe + recoverable).
-    if os.environ.get("GRAPHRAG_RERANK_FUSION", "0") == "1":
+    if mode == "capped":
+        # Structure can only break an exact cross-encoder tie.
+        adjusted.sort(key=lambda x: (x[1], x[2]), reverse=True)
+    elif os.environ.get("GRAPHRAG_RERANK_FUSION", "0") == "1":
         _fk = float(os.environ.get("GRAPHRAG_RERANK_FUSION_K", "60"))
         _wb = float(os.environ.get("GRAPHRAG_RERANK_FUSION_WBASE", "1.0"))
         _wr = float(os.environ.get("GRAPHRAG_RERANK_FUSION_WRR", "1.0"))
@@ -2356,12 +2797,14 @@ def rerank(
         result["phrase_boost"] = phrase_boost
         result["confidence"] = _confidence_level(adj_score)
         results.append(result)
-    # Protect sparse-channel matches from cross-encoder override before filtering.
+    if mode != "legacy":
+        return results
+    # Preserve the old sparse-channel clamp only for explicit legacy rollback.
     for r in results:
         if r.get("sparse_rank") is not None and r.get("rerank_score", 0) < 0:
             r["rerank_score"] = max(r.get("rerank_score", 0), 0.0)
-
-    # Filter negative rerank but guarantee minimum 3 results (DA safeguard)
+    # Filter negative rerank but guarantee minimum 3 results (DA safeguard) — legacy only: a raw-logit CE
+    # (KURE) scores most pairs < 0, so this cut left 3 results (measured on KM 2.0.1).
     filtered = [r for r in results if r.get("rerank_score", 0) >= 0]
     if len(filtered) < 3 and len(results) >= 3:
         filtered = sorted(results, key=lambda r: r.get("rerank_score", 0), reverse=True)[:3]

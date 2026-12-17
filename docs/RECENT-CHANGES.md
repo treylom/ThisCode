@@ -27,6 +27,36 @@ auto-activate. The `/thiscode:setup` skill drives this step.
 
 ---
 
+## 2026-12-18 — ThisCode 1.6.0 GraphRAG engine fixes for KM 2.0.2 deep search
+
+- KM 2.0.2's deep-search step rerank needs this engine. Update ThisCode, then
+  restart the search server (`install-graphrag.sh --serve`, or KM's
+  `/km:tofugraph` serve). With an older engine KM still searches but skips the
+  step rerank.
+- On Apple GPUs (MPS) the cross-encoder now runs in a few fixed input shapes,
+  so server memory stops growing with every rerank request. In our test runs
+  the ranking order was unchanged and scores differed only below the fifth
+  decimal place. Switch: `GRAPHRAG_RERANK_FIXED_SHAPES` (default on for MPS
+  only).
+- `KURE-Reranker-nano` scored noise under transformers 5.6.2 (wrong
+  special-token template). The shared reranker loader now restores the
+  template the model ships with. The server also checks a tokenizer fingerprint: on a mismatch it
+  switches off KURE only, keeps serving search, and `/health` shows
+  `kure_tokenizer`.
+- New `POST /api/rerank` and `snapshot_id` / `note_id` / `snapshot_note_count`
+  on `GET /api/search` for KM's deep search (contract:
+  `docs/07-graphrag-operations.md`).
+- Search returns one row per note. The default rerank orders by the
+  cross-encoder score only (structure breaks ties); `GRAPHRAG_RERANK_MODE=legacy`
+  restores the old order. The sum of first-stage structural boosts is capped
+  (`GRAPHRAG_STRUCT_BOOST_CAP`, 0.03).
+- `install-graphrag.sh`: `--apply` writes `engine.env` (where KM finds the
+  engine) and fetches `KURE-Reranker-nano` once (`GRAPHRAG_PREFETCH_KURE=0`
+  skips it); new `--serve` restarts only the server this script started.
+  `cli.py build` now fills the word index and vectors on a fresh database.
+- What an installed bot must do differently now: restart the GraphRAG server
+  after updating.
+
 ## 2026-11-11 — ThisCode 1.5.0 three automatic attempts before a hand-off, per-step automation tables, Korean screen names, developer-terms question, three wider bot permissions only on a yes, token saved outside the chat
 
 - When a step gets stuck, the bot no longer hands it to the user right away.

@@ -1,3 +1,4 @@
+import os
 import sqlite3
 import sys
 import unittest
@@ -219,6 +220,7 @@ class HybridSearchCommunitySummaryTest(unittest.TestCase):
         conn.close()
 
 
+@patch.dict(os.environ, {'GRAPHRAG_RERANK_MODE': 'legacy'})  # KM 2.0.2: the negative cut is legacy-only now
 class RerankFilterTest(unittest.TestCase):
     def test_negative_scores_filtered(self):
         candidates = [
@@ -344,6 +346,7 @@ class AliasRerankerTest(unittest.TestCase):
             ('의미 검색', '[phrase: semantic search] Phrase Gold phrase.md Phrase candidate'),
         )
 
+    @patch.dict(os.environ, {'GRAPHRAG_RERANK_MODE': 'legacy'})  # KM 2.0.2: structural/alias rerank boosts are legacy-only
     def test_alias_matched_candidate_gets_rerank_boost(self):
         candidates = [
             _candidate(
@@ -385,6 +388,7 @@ class AliasRerankerTest(unittest.TestCase):
 
         self.assertEqual(results[0]['alias_boost'], 0.0)
 
+    @patch.dict(os.environ, {'GRAPHRAG_RERANK_MODE': 'legacy'})  # KM 2.0.2: structural/alias rerank boosts are legacy-only
     def test_alias_backed_phrase_matched_candidate_gets_rerank_boost(self):
         candidates = [
             _candidate(
@@ -978,3 +982,135 @@ class TypedRelationRescoreTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Km202RepairTest(unittest.TestCase):
+    """2026-12-17 (KM 2.0.2): rerank modes, first-stage boost cap, one row per note."""
+
+    def setUp(self):
+        graph_search.clear_hybrid_cache()
+        graph_search._NOTE_STEM_CACHE.clear()
+
+    def tearDown(self):
+        graph_search.clear_hybrid_cache()
+        graph_search._NOTE_STEM_CACHE.clear()
+
+    def _rerank(self, scores, names, env, top_k=4, **over):
+        candidates = [_candidate(n, **over.get(n, {})) for n in names]
+        ce = MagicMock()
+        ce.predict.return_value = scores
+        with patch.dict(os.environ, env, clear=False), \
+             patch.object(graph_search, '_get_cross_encoder', return_value=ce):
+            return graph_search.rerank('query', candidates, top_k=top_k)
+
+    def test_pure_is_default_and_orders_by_raw_ce_keeping_negatives(self):
+        env = {k: v for k, v in os.environ.items() if k != 'GRAPHRAG_RERANK_MODE'}
+        with patch.dict(os.environ, env, clear=True):
+            res = self._rerank([0.1, 0.9, -2.0, -1.0], ['Hub-MOC', 'Leaf', 'Low', 'Mid'], {})
+        self.assertEqual([r['entity'] for r in res], ['Leaf', 'Hub-MOC', 'Mid', 'Low'])
+        self.assertEqual(len(res), 4)  # raw-logit CE (KURE) is not cut to 3
+        self.assertEqual(res[0]['adj_score'], 0.9)
+        self.assertEqual(res[0]['rerank_mode'], 'pure')
+
+    def test_pure_confidence_uses_ce_scale_not_legacy_bands(self):
+        # Legacy bands (6.5/3.5/1.0) put every pure score in very_low.
+        res = self._rerank([0.95, 0.6, 0.3, 0.05], ['A', 'B', 'C', 'D'], {'GRAPHRAG_RERANK_MODE': 'pure'})
+        self.assertEqual([r['confidence']['level'] for r in res], ['high', 'medium', 'low', 'very_low'])
+        logits = self._rerank([3.0, 1.2, -1.0, -7.0], ['A', 'B', 'C', 'D'], {'GRAPHRAG_RERANK_MODE': 'pure'})
+        self.assertEqual([r['confidence']['level'] for r in logits], ['high', 'medium', 'low', 'very_low'])
+
+    def test_pure_ignores_moc_and_entity_rank_boosts(self):
+        res = self._rerank([0.2, 0.3], ['Hub-MOC', 'Leaf'], {'GRAPHRAG_RERANK_MODE': 'pure'}, top_k=2,
+                           **{'Hub-MOC': {'centrality_score': 1.0, 'entity_rank': 1}})
+        self.assertEqual([r['entity'] for r in res], ['Leaf', 'Hub-MOC'])
+
+    def test_legacy_rollback_keeps_moc_boost(self):
+        res = self._rerank([0.2, 0.3], ['Hub-MOC', 'Leaf'], {'GRAPHRAG_RERANK_MODE': 'legacy'}, top_k=2)
+        self.assertEqual(res[0]['entity'], 'Hub-MOC')  # +2.5 MOC wins over a 0.1 CE gap (the bug)
+
+    def test_capped_removes_moc_boost_and_clamps_structure_to_tiebreaker(self):
+        res = self._rerank([0.2, 0.3], ['Hub-MOC', 'Leaf'], {'GRAPHRAG_RERANK_MODE': 'capped'}, top_k=2,
+                           **{'Hub-MOC': {'centrality_score': 1.0}})
+        self.assertEqual(res[0]['entity'], 'Leaf')
+        for r in res:
+            self.assertLessEqual(abs(r['adj_score'] - r['rerank_score']), 0.05 + 1e-9)
+
+    def test_capped_does_not_cut_negative_scores(self):
+        res = self._rerank([-3.0, -1.0, -2.0, -4.0], ['A', 'B', 'C', 'D'], {'GRAPHRAG_RERANK_MODE': 'capped'})
+        self.assertEqual(len(res), 4)
+
+    def test_first_stage_structural_boost_sum_is_capped(self):
+        def fake_fts5_search(conn, query, limit):
+            return [
+                {'name': 'Leaf', 'type': 'note', 'description': 'L', 'source_note': 'leaf.md', 'centrality_score': 0.0},
+                {'name': 'Hub-MOC', 'type': 'note', 'description': 'H', 'source_note': 'hub-moc.md', 'centrality_score': 1.0},
+            ]
+        with patch.object(graph_search, '_EMBEDDING_AVAILABLE', False), \
+             patch.object(graph_search, 'fts5_search', side_effect=fake_fts5_search), \
+             patch.object(graph_search, 'get_bulk_rel_strengths', return_value={'Hub-MOC': 1.0}), \
+             patch.object(graph_search, '_decompose_query', return_value=[]):
+            res = graph_search.hybrid_search(MagicMock(), 'cap query', top_k=2, sparse_weight=1.0,
+                                             decomposed_weight=0.0, entity_weight=0.0)
+        hub = next(r for r in res if r['entity'] == 'Hub-MOC')
+        boost = hub['score'] - hub['rrf_raw'] - hub['alias_boost'] - hub['phrase_boost']
+        self.assertLessEqual(boost, graph_search._STRUCT_BOOST_CAP + 1e-9)
+        self.assertGreater(hub['centrality_boost'] + hub['moc_boost'] + hub['rel_strength_boost'],
+                           graph_search._STRUCT_BOOST_CAP)  # uncapped sum would have been larger
+
+    def _note_db(self):
+        conn = sqlite3.connect(':memory:')
+        conn.execute('CREATE TABLE entities (name TEXT, source_note TEXT)')
+        conn.executemany('INSERT INTO entities VALUES (?, ?)', [
+            ('캐시 히트', '20-개념/캐시-히트.md'),
+            ('autocompact', '20-개념/autocompact.md'),
+            ('캐시-히트', None),
+        ])
+        return conn
+
+    _stems = {'캐시-히트': '20-개념/캐시-히트.md', 'autocompact': '20-개념/autocompact.md'}
+
+    def _note_rows_search(self, env):
+        def fake_fts5_search(conn, query, limit):
+            return [
+                {'name': '캐시-히트', 'type': 'concept', 'description': '', 'source_note': None, 'centrality_score': 0.0},
+                {'name': '캐시 히트', 'type': 'note', 'description': '', 'source_note': '20-개념/캐시-히트.md', 'centrality_score': 0.0},
+                {'name': 'orphan-concept', 'type': 'concept', 'description': '', 'source_note': '', 'centrality_score': 0.0},
+                {'name': 'autocompact', 'type': 'note', 'description': '', 'source_note': '20-개념/autocompact.md', 'centrality_score': 0.0},
+            ]
+        with patch.dict(os.environ, env, clear=False), \
+             patch.object(graph_search, '_EMBEDDING_AVAILABLE', False), \
+             patch.object(graph_search, 'fts5_search', side_effect=fake_fts5_search), \
+             patch.object(graph_search, 'get_bulk_rel_strengths', return_value={}), \
+             patch.object(graph_search, '_decompose_query', return_value=[]), \
+             patch.object(graph_search, '_note_path_by_stem', return_value=self._stems):
+            return graph_search.hybrid_search(MagicMock(), 'q', top_k=4, sparse_weight=1.0,
+                                              decomposed_weight=0.0, entity_weight=0.0)
+
+    def test_note_path_by_stem_reads_unique_file_stems(self):
+        self.assertEqual(graph_search._note_path_by_stem(self._note_db()),
+                         {'캐시-히트': '20-개념/캐시-히트.md', 'autocompact': '20-개념/autocompact.md'})
+
+    def test_note_path_by_stem_includes_notes_only_in_note_graph_state(self):
+        # A note whose only entity is a link-target concept (no source_note) is still a note file.
+        conn = self._note_db()
+        conn.execute('CREATE TABLE note_graph_state (note_path TEXT PRIMARY KEY)')
+        conn.executemany('INSERT INTO note_graph_state VALUES (?)', [
+            ('20-개념/캐시-히트.md',), ('20-개념/환각.md',),
+        ])
+        conn.execute('INSERT INTO entities VALUES (?, ?)', ('환각', None))
+        stems = graph_search._note_path_by_stem(conn)
+        self.assertEqual(stems.get('환각'), '20-개념/환각.md')
+        self.assertEqual(stems.get('autocompact'), '20-개념/autocompact.md')
+
+    def test_note_rows_resolve_stem_drop_noteless_and_dedupe(self):
+        res = self._note_rows_search({'GRAPHRAG_NOTE_ROWS': '1'})
+        notes = [r['source_note'] for r in res]
+        self.assertEqual(notes, ['20-개념/캐시-히트.md', '20-개념/autocompact.md'])
+        self.assertEqual(res[0]['entity'], '캐시-히트')  # the stem row ranked first and now carries the note
+        self.assertEqual(res[0]['source_note_from'], 'stem')
+        self.assertTrue(all(r['source_note'] for r in res))
+
+    def test_note_rows_off_switch_restores_entity_rows(self):
+        res = self._note_rows_search({'GRAPHRAG_NOTE_ROWS': '0'})
+        self.assertEqual(len(res), 4)
+        self.assertIn('orphan-concept', [r['entity'] for r in res])

@@ -10,17 +10,26 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLAUDE_DISCODE_HOME="${CLAUDE_DISCODE_HOME:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 GRAPHRAG_VENDOR="$CLAUDE_DISCODE_HOME/vendor/graphrag"
-GRAPHRAG_VENV="${HOME}/.cache/thiscode/graphrag/venv"
-GRAPHRAG_RUN="${HOME}/.cache/thiscode/graphrag/run"
+GRAPHRAG_HOME="${HOME}/.cache/thiscode/graphrag"
+GRAPHRAG_VENV="$GRAPHRAG_HOME/venv"
+GRAPHRAG_RUN="$GRAPHRAG_HOME/run"
+# KM 2.0.2: the index lives next to the venv; KM's tofugraph.sh finds the engine through ENGINE_ENV.
+GRAPHRAG_INDEX="${GRAPHRAG_INDEX_DIR:-$GRAPHRAG_HOME/index}"
+GRAPHRAG_DB="${GRAPHRAG_DB_PATH:-$GRAPHRAG_INDEX/vault_graph.db}"
+ENGINE_ENV="$GRAPHRAG_HOME/engine.env"
 ENTRY_MODULE="search_server:app"
-PORT=8400
+PORT="${GRAPHRAG_PORT:-8400}"
 
 usage() {
   cat <<EOF >&2
-Usage: $0 [--check | --apply | --preflight]
+Usage: $0 [--check | --apply | --serve | --preflight]
   --check      (default) health probe + venv/requirements report
-  --apply      preflight → venv → pip install → uvicorn nohup
+  --apply      preflight → venv → pip install → engine.env → uvicorn nohup (only once an index exists)
+  --serve      (re)start the server this script started, on the built index (after: tofugraph.sh build)
   --preflight  preflight only (Python / disk / port / bundled source)
+env: GRAPHRAG_PORT (8400) · GRAPHRAG_VAULT_PATH · GRAPHRAG_INDEX_DIR · GRAPHRAG_DB_PATH ·
+     GRAPHRAG_EMBED_MODEL · GRAPHRAG_RERANKER_MODEL (unset = public defaults) ·
+     GRAPHRAG_PREFETCH_KURE (1 = fetch KURE-Reranker-nano for deep-search step rerank) · GRAPHRAG_KM_RERANKER_MODEL
 EOF
 }
 
@@ -28,6 +37,7 @@ MODE=check
 case "${1:-}" in
   --check)     MODE=check ;;
   --apply)     MODE=apply ;;
+  --serve)     MODE=serve ;;
   --preflight) MODE=preflight ;;
   -h|--help)   usage; exit 0 ;;
   "")          MODE=check ;;
@@ -120,7 +130,24 @@ if [ "$MODE" = "check" ]; then
   fi
 fi
 
-# MODE=apply
+write_engine_env() {
+  # Plain KEY=VALUE lines only — KM's tofugraph.sh reads them without running this file.
+  mkdir -p "$GRAPHRAG_HOME"
+  {
+    echo "GRAPHRAG_ENGINE_SCRIPTS=$GRAPHRAG_VENDOR/scripts"
+    echo "GRAPHRAG_ENGINE_PYTHON=$GRAPHRAG_VENV/bin/python"
+    echo "GRAPHRAG_INSTALLER=$SCRIPT_DIR/install-graphrag.sh"
+    echo "GRAPHRAG_DB_PATH=$GRAPHRAG_DB"
+    echo "GRAPHRAG_INDEX_DIR=$GRAPHRAG_INDEX"
+    echo "GRAPHRAG_PORT=$PORT"
+  } > "$ENGINE_ENV.tmp" && mv "$ENGINE_ENV.tmp" "$ENGINE_ENV"
+  echo "[apply] engine pointer: $ENGINE_ENV"
+}
+
+PIDFILE="$GRAPHRAG_RUN/graphrag.pid"
+
+if [ "$MODE" = "apply" ]; then
+# MODE=apply — install part
 if ! command -v python3 >/dev/null; then
   echo "python3 missing — install python3 first" >&2
   exit 4
@@ -157,7 +184,57 @@ echo "[apply] pip install requirements (verbose for debug)..."
 "$GRAPHRAG_VENV/bin/python" -m pip install --upgrade pip
 "$GRAPHRAG_VENV/bin/python" -m pip install --retries 3 --timeout 60 -r "$GRAPHRAG_VENDOR/scripts/requirements.txt"
 echo "[apply] pip install complete — verifying installed packages..."
-"$GRAPHRAG_VENV/bin/python" -m pip list 2>&1 | grep -iE "networkx|community|louvain|fastapi|uvicorn|numpy|httpx|pyyaml" || true
+"$GRAPHRAG_VENV/bin/python" -m pip list 2>&1 | grep -iE "networkx|community|louvain|fastapi|uvicorn|numpy|httpx|pyyaml|sentence|torch" || true
+write_engine_env
+# KM 2.0.2: the deep-search step rerank (POST /api/rerank) needs KURE-Reranker-nano in the local model cache — the
+# server never downloads it by itself (no cache = snapshot_id null = S2 skipped; search itself still works).
+# Fetch it once here (~0.6GB). Off: GRAPHRAG_PREFETCH_KURE=0 · offline (HF_HUB_OFFLINE=1) = cache check only.
+if [ "${GRAPHRAG_PREFETCH_KURE:-1}" = "1" ]; then
+  if "$GRAPHRAG_VENV/bin/python" -c "from huggingface_hub import snapshot_download; snapshot_download('nlpai-lab/KURE-Reranker-nano')" >/dev/null 2>&1; then
+    echo "[apply] ✓ KURE-Reranker-nano in model cache — deep-search step rerank available"
+  else
+    echo "[apply] ⚠ KURE-Reranker-nano not in model cache — /api/rerank off, deep search runs without S2 (search still works)" >&2
+    echo "        fix: rerun with network, or set GRAPHRAG_KM_RERANKER_MODEL=<local KURE folder> before --serve" >&2
+  fi
+fi
+if [ ! -f "$GRAPHRAG_DB" ]; then
+  echo "[apply] ✓ engine installed — no index yet at $GRAPHRAG_DB (server not started)"
+  echo "  next: tofugraph.sh build   (KM · builds the index here)"
+  echo "        $0 --serve           (starts the server on that index)"
+  exit 0
+fi
+fi  # MODE=apply install part
+
+# MODE=apply (index present) | MODE=serve — server start part
+if [ ! -x "$GRAPHRAG_VENV/bin/python" ]; then
+  echo "[serve] venv missing at $GRAPHRAG_VENV — run $0 --apply first" >&2
+  exit 4
+fi
+if [ ! -f "$GRAPHRAG_DB" ]; then
+  echo "[serve] no index at $GRAPHRAG_DB — run tofugraph.sh build first" >&2
+  exit 5
+fi
+mkdir -p "$GRAPHRAG_RUN" "$GRAPHRAG_HOME/logs"
+# --serve restarts only the server this script started (its pid file) — never another process on the port.
+if [ "$MODE" = "serve" ] && [ -f "$PIDFILE" ]; then
+  OLD_PID="$(cat "$PIDFILE" 2>/dev/null || true)"
+  # A stale pid file can name a pid the system has since given to another program: stop it only when its
+  # command line is still this GraphRAG server (uvicorn on this engine's scripts folder).
+  OLD_CMD="$(ps -o command= -p "$OLD_PID" 2>/dev/null || true)"
+  case "$OLD_CMD" in
+    *uvicorn*"--app-dir $GRAPHRAG_VENDOR/scripts"*) ;;
+    *) if [ -n "$OLD_CMD" ]; then
+         echo "[serve] pid file names pid=$OLD_PID, which is not this GraphRAG server — left running"
+       fi
+       OLD_PID="" ;;
+  esac
+  if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+    echo "[serve] stopping previous server pid=$OLD_PID"
+    kill "$OLD_PID" 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$OLD_PID" 2>/dev/null || break; sleep 1; done
+  fi
+  rm -f "$PIDFILE"
+fi
 
 # v2.3.2: post-lock health probe (concurrent install 안 두 번째 안 already healthy)
 if curl -fsS --connect-timeout 1 "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -q ok; then
@@ -183,24 +260,29 @@ cleanup() {
 }
 trap cleanup INT TERM EXIT
 
-echo "[apply] starting GraphRAG server (uvicorn, background)..."
+echo "[$MODE] starting GraphRAG server (uvicorn, background) on $GRAPHRAG_DB ..."
+# KM 2.0.2: point the server at the built index (its own defaults look under the repo's .team-os/).
+GRAPHRAG_DB_PATH="$GRAPHRAG_DB" GRAPHRAG_INDEX_DIR="$GRAPHRAG_INDEX" \
+GRAPHRAG_VAULT_PATH="${GRAPHRAG_VAULT_PATH:-<vault>}" GRAPHRAG_QUERY_LOG_DIR="$GRAPHRAG_HOME/logs" \
+GRAPHRAG_EMBED_WORKER_STATUS="$GRAPHRAG_HOME/index-generations/status.json" \
 nohup "$GRAPHRAG_VENV/bin/python" -m uvicorn --app-dir "$GRAPHRAG_VENDOR/scripts" "$ENTRY_MODULE" \
   --host 127.0.0.1 --port "$PORT" >"$GRAPHRAG_RUN/graphrag.log" 2>&1 &
 STARTED_PID=$!
 PID=$STARTED_PID
-echo "[apply] pid=$PID — waiting for health (10s)..."
+WAIT_S="${GRAPHRAG_HEALTH_WAIT:-60}"
+echo "[$MODE] pid=$PID — waiting for health (${WAIT_S}s)..."
 
-for _ in 1 2 3 4 5 6 7 8 9 10; do
+for _ in $(seq 1 "$WAIT_S"); do
   sleep 1
   if curl -fsS --connect-timeout 1 "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -q ok; then
-    echo "[apply] ✓ GraphRAG server running on port $PORT (pid=$PID)"
+    echo "[$MODE] ✓ GraphRAG server running on port $PORT (pid=$PID)"
     echo "$PID" > "$PIDFILE"
     trap - INT TERM EXIT
     exit 0
   fi
 done
 
-echo "[apply] ⚠ server not responding after 10s — check $GRAPHRAG_RUN/graphrag.log" >&2
+echo "[$MODE] ⚠ server not responding after ${WAIT_S}s — check $GRAPHRAG_RUN/graphrag.log" >&2
 echo "[apply] last 5 lines of graphrag.log:" >&2
 tail -n 5 "$GRAPHRAG_RUN/graphrag.log" 2>/dev/null >&2 || true
 # cleanup trap 안 spawned uvicorn kill (orphan 차단)

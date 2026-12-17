@@ -267,6 +267,7 @@ class SearchServerLazyGraphTest(unittest.TestCase):
 
         with patch.object(search_server, '_open_readonly_connection', return_value='CONN') as open_conn, \
              patch('pathlib.Path.exists', return_value=True), \
+             patch.object(search_server, 'RerankIndex', return_value=None), \
              patch.object(search_server.embedding_index, 'load_index', return_value='NOTE_INDEX', create=True), \
              patch.object(search_server.embedding_index, 'load_entity_index', return_value='ENTITY_INDEX', create=True), \
              patch.object(search_server, 'build_networkx_graph') as build_graph:
@@ -283,6 +284,7 @@ class SearchServerLazyGraphTest(unittest.TestCase):
 
         with patch.object(search_server, '_open_readonly_connection', return_value='CONN'), \
              patch('pathlib.Path.exists', return_value=True), \
+             patch.object(search_server, 'RerankIndex', return_value=None), \
              patch.object(search_server.embedding_index, 'load_index', return_value='NOTE_INDEX', create=True) as load_note, \
              patch.object(search_server.embedding_index, 'load_entity_index', return_value='ENTITY_INDEX', create=True) as load_entity:
             state = search_server._load_runtime_state()
@@ -437,10 +439,11 @@ class SearchServerIndexUpdateTest(unittest.TestCase):
         app = search_server.app
         original = {
             key: getattr(app.state, key, None)
-            for key in ('db_path', 'index_dir', 'conn', 'graph', 'note_index', 'entity_index')
+            for key in ('db_path', 'index_dir', 'vault_path', 'conn', 'graph', 'note_index', 'entity_index')
         }
         app.state.db_path = '/tmp/vault_graph.db'
         app.state.index_dir = '/tmp/current'
+        app.state.vault_path = '/tmp/chosen-vault'
         app.state.conn = 'OLD_CONN'
         app.state.graph = 'OLD_GRAPH'
         request = SimpleNamespace(client=SimpleNamespace(host='127.0.0.1'))
@@ -459,7 +462,7 @@ class SearchServerIndexUpdateTest(unittest.TestCase):
                  patch.object(search_server.graph_search, 'clear_hybrid_cache') as clear_hybrid:
                 response = asyncio.run(search_server.activate_index(request))
 
-            load_state.assert_called_once_with(Path('/tmp/vault_graph.db'), Path('/tmp/current'))
+            load_state.assert_called_once_with(Path('/tmp/vault_graph.db'), Path('/tmp/current'), Path('/tmp/chosen-vault'))
             replace_state.assert_called_once_with(app, new_state)
             clear_models.assert_not_called()
             clear_hybrid.assert_called_once_with()
@@ -627,7 +630,8 @@ class SearchServerIndexUpdateTest(unittest.TestCase):
                 self.assertEqual(str(kwargs['index_dir']), '/tmp/index')
                 self.assertTrue(kwargs['rebuild_embeddings'])
                 self.assertTrue(kwargs['rebuild_entities'])
-                load_state.assert_called_once_with(Path('/tmp/vault_graph.db'))
+                # the reload keeps the requested vault root and index dir
+                load_state.assert_called_once_with(Path('/tmp/vault_graph.db'), Path('/tmp/index'), Path('/tmp/vault'))
                 replace_state.assert_called_once()
                 clear_hybrid.assert_called_once_with()
                 status = search_server._get_index_update_status()

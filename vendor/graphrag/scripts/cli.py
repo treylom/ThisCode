@@ -71,7 +71,7 @@ def _get_vault(config: dict, override: str | None = None) -> str:
 # ---------------------------------------------------------------------------
 
 def cmd_build(args: argparse.Namespace, config: dict) -> int:
-    """Full build: bootstrap → community detection → frontmatter sync (dry-run)."""
+    """Full build: bootstrap → communities → frontmatter sync (dry-run) → word index → dense vectors."""
     from graphrag_core import get_connection, close_connection
     from bootstrap import bootstrap_from_vault, bootstrap_from_cortex
     from community_detector import build_networkx_graph, run_community_detection
@@ -116,7 +116,23 @@ def cmd_build(args: argparse.Namespace, config: dict) -> int:
     mode = "APPLIED" if args.apply else "DRY RUN"
     print(f"  [{mode}] {sync_stats}")
 
+    # 4. Word index — the sparse channel reads entities_fts; without this a fresh build
+    #    answered every query from dense alone (entities_fts = 0 rows; fixed in KM 2.0.2).
+    from graphrag_core import create_fts5_tables, populate_fts5
+    create_fts5_tables(conn)
+    populate_fts5(conn)
+    n_fts = conn.execute("SELECT COUNT(*) FROM entities_fts").fetchone()[0]
+    print(f"FTS5: {n_fts} rows")
     close_connection(conn)
+
+    # 5. Dense note/entity vectors — the dense channel needs them (model = GRAPHRAG_EMBED_MODEL).
+    if not args.skip_embeddings:
+        from embedding_index import build_entity_index, build_index
+
+        index_dir = str(Path(db).parent)
+        build_index(vault_path=vault, db_path=db, output_dir=index_dir)
+        build_entity_index(db_path=db, output_dir=index_dir)
+        print(f"Embeddings: built in {index_dir}")
     print("Build complete.")
     return 0
 
@@ -389,6 +405,8 @@ def build_parser() -> argparse.ArgumentParser:
     # build
     p_build = sub.add_parser("build", help="Full build: bootstrap + communities + sync")
     p_build.add_argument("--apply", action="store_true", help="Apply frontmatter sync (default: dry-run)")
+    p_build.add_argument("--skip-embeddings", action="store_true",
+                         help="Skip dense note/entity vectors (word index only)")
 
     # update
     p_update = sub.add_parser("update", help="Incremental update of changed notes")

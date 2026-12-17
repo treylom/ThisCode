@@ -134,6 +134,15 @@ network_access = true
   `curl -s "http://127.0.0.1:8400/api/search?q=<질의>&top_k=5" | jq -r '.results[] | "\(.entity)\t\(.source_note)"'`
 - 상시 봇에 기본 탑재하려면: 영구 설정 + 행동 규칙 1줄("vault 내용 질문 = 검색 먼저") + 기기 경계 주의(다른 머신 봇은 그 머신의 서버로).
 
+### KM 2.0.1 깊은 검색 서버 계약
+
+- 깊은 검색용 인스턴스의 `GRAPHRAG_VAULT_PATH`는 해당 색인의 볼트 루트다.
+  `/api/rerank`는 `GRAPHRAG_KM_RERANKER_MODEL`로 지정한 KURE 로컬 디렉터리 또는, 미지정이면 캐시된 `nlpai-lab/KURE-Reranker-nano`를 사용한다. 로컬 모델이 없으면 `snapshot_id`를 발급하지 않으며 이 경로는 다운로드하지 않는다. `/api/search` 내부 재순위기 기본값과 `GRAPHRAG_RERANKER_MODEL` 설정은 그대로다.
+- `GET /api/search`는 등록 노트당 한 행에 NFC 볼트 상대 `source_note`와 `note_id`(경로의 SHA-256 앞 16자)를 준다. KURE·해당 볼트가 구성된 비공개 인스턴스에만 현재 색인 세대의 `snapshot_id`를 준다. `top_k`는 상한이며 일치 후보나 볼트 전체가 그보다 작을 수 있다.
+- `POST /api/rerank`는 `{q, snapshot_id, ids}`를 받아 `{snapshot_id, model, scores}`를 돌려준다. `ids`는 중복 없는 1–100개다. 응답 모델명은 `KURE-Reranker-nano`, 점수는 요청 ID별 유한 원점수이며 음수도 보존한다. 입력 문서는 색인과 본문 지문이 일치하는 로컬 노트에서 고른 짧은 구간이다. 점수에 그래프 가산점을 넣지 않는다.
+- 미등록 ID는 `404`, 세대가 바뀌었거나 대상 노트가 색인과 달라졌으면 `409`로 전체 요청을 거부한다. 바뀐 노트는 색인 갱신 후 다시 검색한다. 공개 모드에서는 `POST`를 허용하지 않는다. 이 API가 KM의 보충 질의 동의를 대신하지 않는다.
+- 비공개 `/api/search`의 기본 재순위에서는 서로 다른 교차 인코더 점수의 순서를 구조 점수가 바꾸지 않는다. 구조는 동점만 가를 수 있다. `GRAPHRAG_RERANK_MODE=legacy`는 옛 동작을 재현할 때만 쓰는 롤백 옵션이다.
+
 ## 8. 관계 재분류 도구 (relabel/)
 
 generic 관계(`related_to`)가 그래프의 다수를 차지하면 `vendor/graphrag/relabel/README-method.md`

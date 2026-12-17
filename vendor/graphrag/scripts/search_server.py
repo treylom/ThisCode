@@ -4,8 +4,11 @@ Usage: uvicorn search_server:app --host 127.0.0.1 --port 8400
 """
 from __future__ import annotations
 
-import os
+import hashlib
 import json
+import math
+import os
+import re
 import sqlite3
 import threading
 import time
@@ -18,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 import embedding_index
 import graph_search
@@ -26,6 +30,7 @@ from community_detector import run_community_detection
 from frontmatter_sync import sync_frontmatter_to_graph
 from graphrag_core import close_connection, create_fts5_tables, get_connection, populate_fts5
 from incremental import detect_changes, incremental_update
+from km_rerank_index import RerankIndex, note_path
 
 PROJECT_DIR = Path(__file__).resolve().parents[3]
 # v2.3.1: env override + CI fresh env 안 graceful start (vault_graph.db anchor 없어도 server up)
@@ -186,6 +191,7 @@ def _enqueue_query_log(record: dict[str, Any]) -> None:
 def _clear_model_caches() -> None:
     embedding_index._model = None
     graph_search._cross_encoder = None
+    graph_search.clear_kure_state()  # KURE encoder + tokenizer checks too
     graph_search.clear_hybrid_cache()
 
 
@@ -195,6 +201,17 @@ def _warm_models() -> None:
         graph_search._get_cross_encoder()
     except ImportError:
         pass
+    graph_search.kure_tokenizer_status()  # KURE fingerprint once at start (tokenizer only) — /health and GET read it
+
+
+def _kure_tokenizer_fields() -> dict[str, Any]:
+    """st_path · tok_class · tok_probe · tok_probe_expect (+ ok) of the KURE tokenizer, as the benchmark reranker shows them."""
+    path = graph_search.kure_model_path()
+    status = graph_search._TOKENIZER_STATUS.get(path) if path else None
+    if not status:
+        return {}
+    return {key: status.get(key) for key in ("st_path", "tok_class", "tok_probe", "tok_probe_expect", "state", "ok",
+                                             "source", "error") if key in status}
 
 
 def _open_readonly_connection(db_path: Path | str) -> sqlite3.Connection:
@@ -207,6 +224,7 @@ def _open_readonly_connection(db_path: Path | str) -> sqlite3.Connection:
 def _load_runtime_state(
     db_path: Path = DEFAULT_DB_PATH,
     index_dir: Path = DEFAULT_INDEX_DIR,
+    vault_path: Path | None = None,
 ) -> dict[str, Any]:
     # v2.3.1: db_path 안 graceful — anchor 없으면 conn = None (CI fresh env / vault 미index 환경 안 startup 통과)
     db_p = Path(db_path)
@@ -222,14 +240,24 @@ def _load_runtime_state(
             entity_index = embedding_index.load_entity_index(str(index_dir))
         except (FileNotFoundError, ValueError, OSError, json.JSONDecodeError, AttributeError):
             entity_index = None
+    rerank_index = None
+    if conn is not None:
+        try:
+            # The note root the index was built from (incremental update may name another vault).
+            rerank_index = RerankIndex(conn, Path(vault_path) if vault_path else DEFAULT_VAULT_PATH)
+        except sqlite3.OperationalError as exc:
+            if 'no such table: note_graph_state' not in str(exc):
+                raise
     # P1: Don't call _warm_models() here — moved to background thread
     return {
         "db_path": str(db_p),
         "index_dir": str(index_dir),
+        "vault_path": str(Path(vault_path) if vault_path else DEFAULT_VAULT_PATH),
         "conn": conn,
         "graph": None,
         "note_index": note_index,
         "entity_index": entity_index,
+        "rerank_index": rerank_index,
     }
 
 
@@ -246,6 +274,7 @@ def _get_graph(app: FastAPI):
 
 
 def _replace_runtime_state(app: FastAPI, state: dict[str, Any]) -> None:
+    app.state.rerank_index = None
     old_conn = getattr(app.state, "conn", None)
     if old_conn is not None:
         close_connection(old_conn)
@@ -349,7 +378,7 @@ def _execute_index_update_background(
         if should_reload_runtime:
             _set_index_update_status(phase="reload_runtime")
             graph_search.clear_hybrid_cache()
-            new_state = _load_runtime_state(db_path)
+            new_state = _load_runtime_state(db_path, index_dir, vault_path)
             _replace_runtime_state(app, new_state)
 
         result["runtime_reloaded"] = should_reload_runtime
@@ -446,6 +475,7 @@ async def health():
         "db_ready": db_ready,
         "search_ready": search_ready,
         "index_update": _get_index_update_status(),
+        "kure_tokenizer": _kure_tokenizer_fields(),
     }
 
 
@@ -485,8 +515,9 @@ async def activate_index(request: Request):
     if PUBLIC_MODE or not _is_local_request(request):
         raise HTTPException(status_code=403, detail="local activation only")
     db_path = Path(getattr(app.state, "db_path", str(DEFAULT_DB_PATH)))
-    index_dir = Path(getattr(app.state, "index_dir", str(DEFAULT_INDEX_DIR)))
-    new_state = _load_runtime_state(db_path, index_dir)
+    index_dir = Path(getattr(app.state, "index_dir", None) or DEFAULT_INDEX_DIR)
+    vault_path = Path(getattr(app.state, "vault_path", None) or DEFAULT_VAULT_PATH)
+    new_state = _load_runtime_state(db_path, index_dir, vault_path)
     if new_state.get("conn") is None or new_state.get("note_index") is None:
         new_conn = new_state.get("conn")
         if new_conn is not None:
@@ -508,7 +539,11 @@ async def reload_models():
     # v2.3.2: reload 시 models_ready clear + background warmup re-start
     _clear_model_caches()
     _models_ready.clear()
-    new_state = _load_runtime_state(Path(app.state.db_path))
+    new_state = _load_runtime_state(
+        Path(app.state.db_path),
+        Path(getattr(app.state, "index_dir", None) or DEFAULT_INDEX_DIR),
+        Path(getattr(app.state, "vault_path", None) or DEFAULT_VAULT_PATH),
+    )
     _replace_runtime_state(app, new_state)
 
     # background warmup re-execution (lifespan 안 logic 동등)
@@ -583,6 +618,72 @@ async def update_index(
         raise
 
 
+def _unique_json_fields(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return obj
+
+
+@app.post("/api/rerank")
+async def rerank_notes(request: Request):
+    """Return one raw KURE score per known note in the requested generation."""
+    if PUBLIC_MODE:
+        raise HTTPException(status_code=403, detail="disabled in public mode")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 16 * 1024:
+            raise HTTPException(status_code=413, detail="body_too_large")
+        body.extend(chunk)
+    try:
+        payload = json.loads(body, object_pairs_hook=_unique_json_fields)
+    except (ValueError, RecursionError):
+        raise HTTPException(status_code=400, detail="bad_json") from None
+    if not isinstance(payload, dict) or set(payload) != {"q", "snapshot_id", "ids"}:
+        raise HTTPException(status_code=400, detail="bad_keys")
+    q, snapshot_id, ids = (payload[key] for key in ("q", "snapshot_id", "ids"))
+    if not isinstance(q, str) or not q.strip() or len(q) > 4096 or not isinstance(snapshot_id, str):
+        raise HTTPException(status_code=400, detail="bad_query_or_snapshot")
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= 100
+            or any(not isinstance(nid, str) or not re.fullmatch(r"[0-9a-f]{16}", nid) for nid in ids)
+            or len(set(ids)) != len(ids)):
+        raise HTTPException(status_code=400, detail="bad_ids")
+    index = getattr(app.state, "rerank_index", None)
+    if index is None:
+        raise HTTPException(status_code=503, detail="rerank_index_unavailable")
+
+    def mismatch():
+        active = getattr(app.state, "rerank_index", None)
+        return JSONResponse(status_code=409, content={
+            "error": "snapshot_mismatch",
+            "snapshot_id": active.snapshot_id if active is not None and active.current() else None,
+        })
+
+    if index.snapshot_id != snapshot_id or not index.current():
+        return mismatch()
+    if not all(nid in index.by_id for nid in ids):
+        raise HTTPException(status_code=404, detail="unknown_note_id")
+    if not graph_search.kure_model_path() or not index.root.is_dir():
+        raise HTTPException(status_code=503, detail="KURE_or_indexed_vault_unavailable")
+    try:
+        docs = index.documents(ids, q)
+    except (OSError, TypeError, ValueError):
+        return mismatch()
+    try:
+        raw = graph_search.predict_kure_logits(q, docs)
+        if len(raw) != len(ids) or any(type(score) not in (int, float) or not math.isfinite(score) for score in raw):
+            raise ValueError("bad_scores")
+    except graph_search.KureTokenizerMismatch:
+        raise HTTPException(status_code=503, detail="KURE_tokenizer_mismatch") from None
+    except ImportError:
+        raise HTTPException(status_code=503, detail="KURE_unavailable") from None
+    except Exception:
+        raise HTTPException(status_code=502, detail="rerank_failed") from None
+    if getattr(app.state, "rerank_index", None) is not index or not index.current():
+        return mismatch()
+    return {"snapshot_id": snapshot_id, "model": "KURE-Reranker-nano", "scores": dict(zip(ids, raw))}
+
+
 @app.get("/api/search")
 async def search(
     request: Request,
@@ -638,6 +739,7 @@ async def search(
                 detail={"error": "models_warmup_timeout", "message": "Search models did not become ready within 60s."},
             )
 
+        index = getattr(app.state, "rerank_index", None)
         phase_started = time.perf_counter()
         results = graph_search.hybrid_search(
             app.state.conn,
@@ -654,7 +756,20 @@ async def search(
         )
         phase_timings_ms["hybrid_total"] = round((time.perf_counter() - phase_started) * 1000, 3)
         phase_started = time.perf_counter()
-        final_results = graph_search.rerank(q, results, top_k=top_k) if rerank and results else results
+        # A stale index (notes registered after it was loaded) must not filter rows: keep the plain search
+        # rows and offer no snapshot rather than silently dropping new notes.
+        compatible = index is not None and not PUBLIC_MODE and index.current()
+        if compatible:
+            results = index.search_rows(results, len(results))
+        elif index is not None and not PUBLIC_MODE:
+            # Still drop rows whose path is plainly outside the vault (absolute, .., drive) — only the
+            # registration check is skipped.
+            results = [row for row in results
+                       if not isinstance(row.get("source_note"), str) or note_path(row["source_note"])]
+        # Keep the entire scored pool long enough for a structural tie-break at top_k.
+        safe_order = compatible and rerank and os.environ.get("GRAPHRAG_RERANK_MODE", "pure").strip().lower() != "legacy"
+        limit = len(results) if safe_order else top_k
+        final_results = graph_search.rerank(q, results, top_k=limit) if rerank and results else results
         phase_timings_ms["rerank"] = round((time.perf_counter() - phase_started) * 1000, 3)
         # M6: Community re-scoring for L1+ queries
         phase_started = time.perf_counter()
@@ -663,17 +778,33 @@ async def search(
             final_results = graph_search.community_rescore(final_results, app.state.conn, query_level)
             if _typed_relation_rescore_enabled():
                 final_results = graph_search.typed_relation_rescore(final_results, app.state.conn, query_level)
+        if safe_order and final_results and all("rerank_score" in row for row in final_results):
+            final_results = sorted(final_results, key=lambda row: row["rerank_score"], reverse=True)
+        final_results = final_results[:top_k]
         phase_timings_ms["rescore"] = round((time.perf_counter() - phase_started) * 1000, 3)
         result_count = len(final_results)
         if result_count == 0:
             failure_type = "zero_results"
         search_type = "hybrid+rerank" if rerank and results else "hybrid"
+        offered = (compatible and graph_search.kure_model_path() and index.root.is_dir()
+                   and getattr(app.state, "rerank_index", None) is index and index.current())
+        kure_status = graph_search.kure_tokenizer_status() if offered else None
+        kure_disabled = None
+        if offered:  # usable only after a matching fingerprint (unverified is not usable)
+            ok = (kure_status or {}).get("ok")
+            kure_disabled = None if ok is True else ("tokenizer-mismatch" if ok is False else "tokenizer-unverified")
+        offered = offered and kure_disabled is None
         return {
             "query": q,
             "results": final_results,
             "total": result_count,
             "source": "hybrid",
             "search_type": search_type,
+            "snapshot_id": index.snapshot_id if offered else None,
+            # Notes registered in that snapshot generation (not the rows returned) — KM's small-vault rule.
+            "snapshot_note_count": len(index.by_id) if offered else None,
+            # Why no snapshot although the index is current (KM skips S2 with this reason) — null otherwise.
+            "kure_disabled": kure_disabled,
         }
     except TimeoutError as exc:
         status_code = 504
@@ -695,7 +826,7 @@ async def search(
         _enqueue_query_log({
             "timestamp_kst": _kst_timestamp(),
             # PUBLIC_MODE: 방문자 발화 원문 저장 ❌ ("대화 내용 저장 안 함" 공지 정합 — fact-checker finding 3)
-            "query": (f"sha256:{__import__('hashlib').sha256(q.encode()).hexdigest()[:16]} len={len(q)}" if PUBLIC_MODE else q),
+            "query": (f"sha256:{hashlib.sha256(q.encode()).hexdigest()[:16]} len={len(q)}" if PUBLIC_MODE else q),
             "mode": mode,
             "top_k": top_k,
             "rerank": rerank,
