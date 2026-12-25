@@ -2,6 +2,8 @@
 
 # ThisCode
 
+> ⚠️ **검색 색인을 `build --apply`나 `sync --apply`로 만드신 적이 있나요?** 노트 맨 위 머리말의 값이 바뀌거나 머리말이 사라졌을 수 있습니다. Obsidian의 복구용 사본은 기본으로 7일만 보관되니, 먼저 [노트 확인 안내](docs/RECENT-CHANGES.md#노트-확인-안내)를 봐 주세요.
+
 > Claude Code + Discord 봇 + codex 호출 통합 플러그인 — 개인 vault 자동화 + 멀티에이전트 운영
 >
 > **역할 경계**: ThisCode = 봇 하네스 운영 번들(운영 규칙·GraphRAG 운영 vendor·배포 계약). 범용 지식관리 제품은 [knowledge-manager](https://github.com/treylom/knowledge-manager), 플러그인 설치 창구는 [tofukyung-plugins](https://github.com/treylom/tofukyung-plugins)입니다. **규칙 원본**: 규칙 본문은 이 저장소의 `rules/` 폴더에 있고, 메인테이너가 여기서 갱신합니다. [SlackMod](https://github.com/treylom/slackmod)(`rules/claude-code/`)에도 사본이 있지만 이 판보다 오래되었을 수 있습니다. 최신 소식과 관련 저장소 안내도 그곳에서 먼저 갱신합니다.

@@ -2,6 +2,8 @@
 
 # ThisCode
 
+> ⚠️ **Did you ever build the search index with `build --apply` or `sync --apply`?** Values in the header at the top of your notes may have changed, or the header may be gone. Please [check your notes](docs/RECENT-CHANGES.md#2026-12-25--check-your-notes-if-you-built-the-index-with---apply) soon: Obsidian keeps its recovery copies for 7 days by default.
+
 > **Role boundary**: ThisCode is the bot-harness operations bundle (operating rules, GraphRAG ops vendor, deployment contracts). The general-purpose knowledge product is [knowledge-manager](https://github.com/treylom/knowledge-manager); plugin installs go through [tofukyung-plugins](https://github.com/treylom/tofukyung-plugins). **Rules source**: the rule text lives in this repository's `rules/` folder, and the maintainer updates it here. [SlackMod](https://github.com/treylom/slackmod) also has a copy (`rules/claude-code/`), which may be older than this one. News and related repositories are updated there first.
 
 > Knowledge management and vault search are provided by the **km (knowledge-manager)** plugin — install it with `claude plugin marketplace add treylom/tofukyung-plugins` + `claude plugin install km@tofukyung-plugins`, then use `/km:search` and `/km:knowledge-manager`. ThisCode 1.4.0 no longer bundles its own copies of these skills.

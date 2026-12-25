@@ -44,7 +44,7 @@ Tier 1 GraphRAG가 본인 vault를 인덱싱해야 의미 있는 recall + kg_dep
 
 ```bash
 bash scripts/install-graphrag.sh --apply
-python3 vendor/graphrag/scripts/cli.py --vault ~/your-vault build --apply
+python3 vendor/graphrag/scripts/cli.py --vault ~/your-vault build
 ```
 
 `benchmark/runners/tier1.sh`는 `GRAPHRAG_URL`(기본값

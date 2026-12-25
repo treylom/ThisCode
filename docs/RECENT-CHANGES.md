@@ -27,6 +27,205 @@ auto-activate. The `/thiscode:setup` skill drives this step.
 
 ---
 
+## 2026-12-25 — Check your notes if you built the index with --apply
+
+[한국어 안내](#노트-확인-안내)
+
+**Who should check:** anyone who ran the search engine (GraphRAG) with `--apply` after
+`build` or `sync`, for example `cli.py ... build --apply`, `cli.py ... sync --apply` or
+`tofugraph.sh build --apply`. (Also `frontmatter_sync.py ... to-frontmatter --apply`.)
+Our own page `docs/BENCHMARK.md` told you to do so until today. We are sorry.
+These do not write into your notes: `build` and `sync` without `--apply`,
+`sync --direction to-db`, and `install-graphrag.sh --apply`, which is a different command.
+
+**What can have happened:** `--apply` writes `graph_entity`, `graph_community` and
+`graph_connections` into the header of a note (the part between the two `---` at the
+top). To do that it wrote the whole header anew, so in the notes it wrote to:
+
+- Values in the header can have changed, for example `12:30` to `750`, `0012` to `10`,
+  `1.10` to `1.1`, `no` to `false`. Lines starting with `#` were dropped.
+- If the header had a mistake in it, for example `title: Meeting: day one` or a
+  template's `{{title}}`, the old header is gone and only the graph lines are left.
+- **Your own text can be gone** if the note began with a `---` line used as a divider, or with
+  an empty header (`---` twice). Everything up to the next line starting with `---` was read
+  as the header, so it could be dropped in the same way.
+- If the file was saved as "UTF-8 with BOM", there are now two headers: the new one, and
+  the old one right below it.
+- Apart from that, the text below the header is still there, but blank lines and the indentation at its
+  very beginning were removed, and Windows line endings (CRLF) can have become LF.
+
+**Look soon.** Obsidian's File recovery keeps old copies for 7 days unless you changed the
+setting, and only on the device where they were made.
+
+**1. Find the notes to check.** This only reads. Replace only `<your vault folder>` with
+the path of your vault and paste it into the terminal (macOS, Linux or WSL). It uses the
+Python that `install-graphrag.sh` made for the engine. If you built the index with another
+Python, such as `.venv/bin/python3`, write that one at the start instead. It leaves out only
+`.obsidian`, `.trash`, `.venv` and Google Drive's temporary folders. The engine does not read them
+either:
+
+```bash
+~/.cache/thiscode/graphrag/venv/bin/python -I - "<your vault folder>" <<'PY'
+import os, pathlib, re, sys
+try: import yaml
+except ImportError: sys.exit("This Python has no PyYAML. Use the Python you built the index with.")
+root = pathlib.Path(sys.argv[1]).expanduser()
+if not root.is_dir(): sys.exit(f"Folder not found: {root}")
+KEYS = {"graph_entity", "graph_community", "graph_connections"}
+seen, only, some, unclear, unread = 0, [], [], [], []
+for folder, inner, files in os.walk(root, onerror=lambda e: unread.append(e.filename)):
+    inner[:] = sorted(d for d in inner if d not in {".obsidian", ".trash", ".venv", ".tmp.drivedownload", ".tmp.driveupload"})
+    unread += [pathlib.Path(folder, d) for d in inner if os.path.islink(os.path.join(folder, d))]
+    for p in (pathlib.Path(folder, f) for f in sorted(files) if f.endswith(".md")):
+        try: lines = [x.rstrip(" \t") for x in p.read_text("utf-8-sig").split("\n")]
+        except (OSError, UnicodeError): unread.append(p); continue
+        seen += 1
+        if lines[0] != "---": continue
+        try: top = yaml.compose("\n".join(lines[1:lines.index("---", 1)]), yaml.BaseLoader)
+        except (yaml.YAMLError, ValueError, RecursionError): unclear.append(p); continue
+        keys = {k.value if isinstance(k, yaml.ScalarNode) else None for k, _ in top.value} if isinstance(top, yaml.MappingNode) else set()
+        if keys & KEYS: (some if keys - KEYS else only).append(p)
+print(f"Notes looked at: {seen}")
+for name, notes in ("A. Only the graph lines are in the header", only), ("B. Graph lines and others", some), ("C. Could not tell: the header cannot be read", unclear), ("Not checked (notes and folders)", unread):
+    print(f"{name}: {len(notes)}", *notes, sep="\n  ")
+if unread: sys.exit("CHECK NOT FINISHED: the notes and folders under \"Not checked\" were not looked at.")
+PY
+```
+
+This is a list of notes to check, not of damaged notes, and not a record of what the
+command changed. **If the list is long,** do not open the notes one by one. First compare copies
+from before and after the day you ran the command, from git or a backup, and look at the notes
+that differ. Notes you edited yourself in that time are among them.
+
+- Start with A. A note that never had a header is also there. It has no old header to put
+  back, but that does not mean the rest is untouched: Windows line endings can have become LF.
+- In B, look at times, numbers that start with 0, version numbers and yes/no values.
+- In C, the header has a mistake in it or its closing `---` is missing, so the command could not
+  tell. Many of these may have nothing to do with `--apply`.
+- In A, B and C alike: if you have an older copy, compare both the header and the text below it.
+  The note itself does not show whether text at its beginning is gone. Do not change a note
+  before you have seen what is different.
+
+**If the last line says CHECK NOT FINISHED,** some notes or folders were not looked at, for
+example because this account may not read them or because a folder is a link. Run the command
+again on the folder a link points to, or check those by hand.
+
+**A result of 0 does not prove that nothing changed.** The list cannot show notes whose
+graph lines, or whose `---` on the very first line, were removed later. If you know when you ran the command, compare copies of your
+notes from before and after that day.
+
+**2. Put the old header back.** Change one note at a time.
+
+- First make a copy of the note as it is now, so that you do not lose what you wrote since.
+- Find an older copy. In Obsidian, on the device where you used the note: Settings → Core
+  plugins → File recovery → Snapshots → View, then **Copy** it into a new note. Do not use
+  **Restore**: it replaces the whole note. Only a snapshot from before you ran the command
+  has the old text; a later one shows the note as it was already changed. A note that you did
+  not open or edit in Obsidian in the days before may have no such snapshot. Older copies may
+  also be in Obsidian Sync's version history, git, Time Machine or your own backup.
+- Compare the two and put back what changed in the header, and any text that is gone. A note must have only one header:
+  if the old one is right below the new one, keep only the one you want.
+- If you cannot tell where a header ends or which one is right, stop. Keep both copies and
+  leave the note as it is.
+
+**From now on:** build the index without `--apply`. Search does not need the graph lines.
+
+### 노트 확인 안내
+
+**확인하실 분:** 검색 엔진(GraphRAG)을 쓰면서 `build`나 `sync` 뒤에 `--apply`를 붙인 적이 있는
+분입니다. 예: `cli.py ... build --apply`, `cli.py ... sync --apply`, `tofugraph.sh build --apply`.
+(`frontmatter_sync.py ... to-frontmatter --apply`도 같습니다.)
+오늘까지 저희 문서 `docs/BENCHMARK.md`가 이렇게 실행하라고 안내했습니다. 죄송합니다.
+노트에 쓰지 않는 것은 `--apply`를 붙이지 않은 `build`와 `sync`, `sync --direction to-db`,
+그리고 다른 명령인 `install-graphrag.sh --apply`입니다.
+
+**생겼을 수 있는 일:** `--apply`는 노트 머리말(맨 위 `---` 두 줄 사이)에 `graph_entity`,
+`graph_community`, `graph_connections`를 써넣습니다. 이때 머리말 전체를 다시 쓰면서, 그 노트에
+이런 변화가 생겼을 수 있습니다.
+
+- 머리말의 값이 바뀜. 예를 들어 `12:30`은 `750`, `0012`는 `10`, `1.10`은 `1.1`, `no`는 `false`가
+  됩니다. `#`으로 시작하는 메모 줄은 사라집니다.
+- 머리말 문법이 틀린 노트(예: `title: 회의: 첫째 날`, 템플릿의 `{{title}}`)는 원래 머리말이
+  사라지고 graph 줄만 남습니다.
+- **직접 쓴 글이 사라졌을 수 있습니다.** 노트가 가름줄로 쓴 `---`나 빈 머리말(`---` 두 줄)로
+  시작했다면, 다음에 `---`로 시작하는 줄이 나올 때까지의 글을 머리말로 읽어 똑같이 지웠을 수 있습니다.
+- «UTF-8(BOM)»으로 저장한 파일은 머리말이 둘이 됩니다. 새 머리말 바로 아래에 원래 머리말이
+  남아 있습니다.
+- 그 밖의 본문은 남아 있습니다. 다만 본문 맨 앞의 빈 줄과 들여쓰기가 사라지고, 윈도우 줄
+  끝(CRLF)이 LF로 바뀌었을 수 있습니다.
+
+**되도록 빨리 확인하세요.** Obsidian의 «파일 복원»은 설정을 바꾸지 않았다면 예전 내용을 7일 동안만,
+그 내용이 저장된 기기에만 보관합니다.
+
+**1. 확인할 노트를 찾습니다.** 읽기만 하는 명령입니다. `<볼트 폴더>` 자리만 내 볼트의 경로로 바꿔
+터미널(macOS, Linux, WSL)에 붙여 넣으세요. `install-graphrag.sh`가 엔진용으로 만든 파이썬을 씁니다.
+색인을 다른 파이썬(예: `.venv/bin/python3`)으로 만드셨다면 맨 앞을 그 파이썬으로 바꾸세요.
+`.obsidian`, `.trash`, `.venv`와 구글 드라이브의 임시 폴더만 빼고 봅니다. 엔진도 읽지 않는 폴더입니다.
+
+```bash
+~/.cache/thiscode/graphrag/venv/bin/python -I - "<볼트 폴더>" <<'PY'
+import os, pathlib, re, sys
+try: import yaml
+except ImportError: sys.exit("이 파이썬에는 PyYAML이 없습니다. 색인을 만들 때 쓴 파이썬으로 실행하세요.")
+root = pathlib.Path(sys.argv[1]).expanduser()
+if not root.is_dir(): sys.exit(f"폴더를 찾을 수 없습니다: {root}")
+KEYS = {"graph_entity", "graph_community", "graph_connections"}
+seen, only, some, unclear, unread = 0, [], [], [], []
+for folder, inner, files in os.walk(root, onerror=lambda e: unread.append(e.filename)):
+    inner[:] = sorted(d for d in inner if d not in {".obsidian", ".trash", ".venv", ".tmp.drivedownload", ".tmp.driveupload"})
+    unread += [pathlib.Path(folder, d) for d in inner if os.path.islink(os.path.join(folder, d))]
+    for p in (pathlib.Path(folder, f) for f in sorted(files) if f.endswith(".md")):
+        try: lines = [x.rstrip(" \t") for x in p.read_text("utf-8-sig").split("\n")]
+        except (OSError, UnicodeError): unread.append(p); continue
+        seen += 1
+        if lines[0] != "---": continue
+        try: top = yaml.compose("\n".join(lines[1:lines.index("---", 1)]), yaml.BaseLoader)
+        except (yaml.YAMLError, ValueError, RecursionError): unclear.append(p); continue
+        keys = {k.value if isinstance(k, yaml.ScalarNode) else None for k, _ in top.value} if isinstance(top, yaml.MappingNode) else set()
+        if keys & KEYS: (some if keys - KEYS else only).append(p)
+print(f"살펴본 노트: {seen}")
+for name, notes in ("A. 머리말에 graph 줄만 있음", only), ("B. graph 줄과 다른 줄이 함께 있음", some), ("C. 판별하지 못함: 머리말을 읽을 수 없음", unclear), ("확인하지 못함(노트와 폴더)", unread):
+    print(f"{name}: {len(notes)}", *notes, sep="\n  ")
+if unread: sys.exit("검사 미완료: «확인하지 못함»에 나온 노트와 폴더는 살펴보지 못했습니다.")
+PY
+```
+
+여기 나온 것은 확인해 볼 노트입니다. 모두 잘못된 것은 아니고, 명령이 무엇을 바꿨는지 적힌 기록도
+아닙니다. **목록이 길면** 한 장씩 열지 말고, git이나 백업에서 명령을 실행한 날의 앞뒤 사본을 먼저
+견줘 내용이 다른 노트부터 보세요. 그사이 직접 고친 노트도 함께 나옵니다.
+
+- A부터 보세요. 원래 머리말이 없던 노트도 A에 나옵니다. 그런 노트는 되살릴 예전 머리말이 없지만,
+  나머지가 그대로라는 뜻은 아닙니다. 윈도우 줄 끝(CRLF)이 LF로 바뀌었을 수 있습니다.
+- B에서는 시각, 0으로 시작하는 번호, 버전 번호, yes/no 값을 보세요.
+- C는 머리말의 문법이 틀렸거나 닫는 `---`가 없어서 판별하지 못한 노트입니다. `--apply`와 상관없는
+  노트도 많을 수 있습니다.
+- A, B, C 모두 예전 사본이 있으면 머리말과 그 아래의 글을 함께 견주세요. 맨 앞의 글이 사라졌는지는
+  지금 노트만 봐서는 알 수 없습니다. 무엇이 다른지 확인하기 전에는 노트를 고치지 마세요.
+
+**마지막 줄에 «검사 미완료»가 나오면** 살펴보지 못한 노트나 폴더가 있는 것입니다. 읽을 권한이 없거나
+폴더가 링크일 때 그렇습니다. 링크가 가리키는 폴더로 명령을 다시 실행하거나 직접 확인하세요.
+
+**0개로 나와도 바뀐 노트가 없다는 뜻은 아닙니다.** 나중에 graph 줄이나 맨 첫 줄의 `---`를 지운
+노트는 이 명령으로 알 수 없습니다. 언제 실행했는지 아신다면 그날 앞뒤의 노트 사본을 견줘 보세요.
+
+**2. 예전 머리말을 되살립니다.** 노트를 하나씩 고치세요.
+
+- 먼저 지금 노트의 사본을 만들어 두세요. 그 뒤에 쓴 내용을 잃지 않기 위해서입니다.
+- 예전 내용을 찾습니다. 그 노트를 쓰던 기기의 Obsidian에서 설정 → 코어 플러그인 → 파일 복원 →
+  스냅샷 → 뷰로 들어가, **복사**를 눌러 새 노트에 붙여 넣으세요. **복원**은 누르지 마세요. 노트
+  전체가 예전 것으로 바뀝니다. 명령을 실행하기 전의 스냅샷에만 예전 내용이 있습니다. 그 뒤의
+  스냅샷은 이미 바뀐 내용입니다. 실행 전 며칠 동안 Obsidian에서 열거나 고치지 않은 노트는 그런
+  스냅샷이 없을 수 있습니다. Obsidian Sync의 버전 기록, git, Time Machine, 직접 만든 백업에도
+  남아 있을 수 있습니다.
+- 둘을 견줘 머리말에서 바뀐 것과 사라진 글을 되돌리세요. 머리말은 하나만 있어야 합니다. 새 머리말 바로 아래에
+  원래 것이 또 있으면, 쓸 것 하나만 남기세요.
+- 머리말이 어디서 끝나는지, 어느 쪽이 맞는지 모르겠으면 고치지 마세요. 사본 둘을 보관하고 노트는
+  그대로 두세요.
+
+**앞으로는** `--apply` 없이 색인을 만드세요. 검색에는 graph 줄이 필요하지 않습니다.
+
+---
+
 ## 2026-12-18 — ThisCode 1.6.0 GraphRAG engine fixes for KM 2.0.2 deep search
 
 - KM 2.0.2's deep-search step rerank needs this engine. Update ThisCode, then
