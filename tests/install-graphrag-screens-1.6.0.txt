@@ -1,0 +1,393 @@
+=== Mac: before the install (--check)
+python3: <T>/bin/python3
+bundled GraphRAG source: <T>/engine/vendor/graphrag/scripts present
+requirements: <T>/engine/vendor/graphrag/scripts/requirements.txt present
+venv: <T>/home/.cache/thiscode/graphrag/venv not yet (run --apply)
+GraphRAG server: not running (optional — Tier 1 fall through)
+--- rc=0
+=== Mac: preflight (--preflight)
+[preflight] Python 3.10+ check...
+  ✓ Python 3.14.0
+[preflight] disk 5GB+ check...
+  ✓ 100GB free
+[preflight] RAM check (optional local GraphRAG server = memory-heavy)...
+  ✓ RAM 64GB
+[preflight] port 8400 check...
+  ✓ port 8400 free
+[preflight] bundled GraphRAG source check...
+  ✓ bundled GraphRAG source present (1 Python files)
+--- rc=0
+=== Mac: first install (--apply)
+[preflight] Python 3.10+ check...
+  ✓ Python 3.14.0
+[preflight] disk 5GB+ check...
+  ✓ 100GB free
+[preflight] RAM check (optional local GraphRAG server = memory-heavy)...
+  ✓ RAM 64GB
+[preflight] port 8400 check...
+  ✓ port 8400 free
+[preflight] bundled GraphRAG source check...
+  ✓ bundled GraphRAG source present (1 Python files)
+[apply] (re)creating venv at <T>/home/.cache/thiscode/graphrag/venv (in-place)...
+[apply] pip install requirements (verbose for debug)...
+<pip: install --upgrade pip>
+<pip: install --retries 3 --timeout 60 -r <T>/engine/vendor/graphrag/scripts/requirements.txt>
+[apply] pip install complete — verifying installed packages...
+torch 2.16.0
+fastapi 0.115.0
+[apply] engine pointer: <T>/home/.cache/thiscode/graphrag/engine.env
+[apply] ✓ KURE-Reranker-nano in model cache — deep-search step rerank available
+[apply] ✓ engine installed — no index yet at <T>/home/.cache/thiscode/graphrag/index/vault_graph.db (server not started)
+  next: tofugraph.sh build   (KM · builds the index here)
+        <T>/engine/scripts/install-graphrag.sh --serve           (starts the server on that index)
+--- rc=0
+--- engine.env
+GRAPHRAG_ENGINE_SCRIPTS=<T>/engine/vendor/graphrag/scripts
+GRAPHRAG_ENGINE_PYTHON=<T>/home/.cache/thiscode/graphrag/venv/bin/python
+GRAPHRAG_INSTALLER=<T>/engine/scripts/install-graphrag.sh
+GRAPHRAG_DB_PATH=<T>/home/.cache/thiscode/graphrag/index/vault_graph.db
+GRAPHRAG_INDEX_DIR=<T>/home/.cache/thiscode/graphrag/index
+GRAPHRAG_PORT=8400
+=== Mac: install again, torch is there (--apply)
+[preflight] Python 3.10+ check...
+  ✓ Python 3.14.0
+[preflight] disk 5GB+ check...
+  ✓ 100GB free
+[preflight] RAM check (optional local GraphRAG server = memory-heavy)...
+  ✓ RAM 64GB
+[preflight] port 8400 check...
+  ✓ port 8400 free
+[preflight] bundled GraphRAG source check...
+  ✓ bundled GraphRAG source present (1 Python files)
+[apply] pip install requirements (verbose for debug)...
+<pip: install --upgrade pip>
+<pip: install --retries 3 --timeout 60 -r <T>/engine/vendor/graphrag/scripts/requirements.txt>
+[apply] pip install complete — verifying installed packages...
+torch 2.16.0
+fastapi 0.115.0
+[apply] engine pointer: <T>/home/.cache/thiscode/graphrag/engine.env
+[apply] ✓ KURE-Reranker-nano in model cache — deep-search step rerank available
+[apply] ✓ engine installed — no index yet at <T>/home/.cache/thiscode/graphrag/index/vault_graph.db (server not started)
+  next: tofugraph.sh build   (KM · builds the index here)
+        <T>/engine/scripts/install-graphrag.sh --serve           (starts the server on that index)
+--- rc=0
+=== Mac: start without an index (--serve)
+[serve] no index at <T>/home/.cache/thiscode/graphrag/index/vault_graph.db — run tofugraph.sh build first
+--- rc=5
+=== Mac: first start, as KM starts it (--serve)
+[serve] starting GraphRAG server (uvicorn, background) on <T>/home/.cache/thiscode/graphrag/index/vault_graph.db ...
+[serve] pid=<n> — waiting for health (20s)...
+[serve] ✓ GraphRAG server running on port 8400 (pid=<n>)
+--- rc=0
+--- started with
+-m uvicorn --app-dir <T>/engine/vendor/graphrag/scripts search_server:app --host 127.0.0.1 --port 8400
+=== Mac: check while it runs (--check)
+python3: <T>/bin/python3
+bundled GraphRAG source: <T>/engine/vendor/graphrag/scripts present
+requirements: <T>/engine/vendor/graphrag/scripts/requirements.txt present
+venv: <T>/home/.cache/thiscode/graphrag/venv present
+GraphRAG server: running on port 8400
+--- rc=0
+=== Mac: started again (--serve)
+[serve] stopping previous server pid=<n>
+[serve] starting GraphRAG server (uvicorn, background) on <T>/home/.cache/thiscode/graphrag/index/vault_graph.db ...
+[serve] pid=<n> — waiting for health (20s)...
+[serve] ✓ GraphRAG server running on port 8400 (pid=<n>)
+--- rc=0
+=== Mac: already running, no pid file (--serve)
+[apply] GraphRAG server already healthy on port 8400 — skip start
+--- rc=0
+=== Mac: install again while it runs (--apply)
+[preflight] Python 3.10+ check...
+  ✓ Python 3.14.0
+[preflight] disk 5GB+ check...
+  ✓ 100GB free
+[preflight] RAM check (optional local GraphRAG server = memory-heavy)...
+  ✓ RAM 64GB
+[preflight] port 8400 check...
+  ⚠ port 8400 in use (may be existing GraphRAG — apply will skip start)
+[preflight] bundled GraphRAG source check...
+  ✓ bundled GraphRAG source present (1 Python files)
+[apply] pip install requirements (verbose for debug)...
+<pip: install --upgrade pip>
+<pip: install --retries 3 --timeout 60 -r <T>/engine/vendor/graphrag/scripts/requirements.txt>
+[apply] pip install complete — verifying installed packages...
+torch 2.16.0
+fastapi 0.115.0
+[apply] engine pointer: <T>/home/.cache/thiscode/graphrag/engine.env
+[apply] ✓ KURE-Reranker-nano in model cache — deep-search step rerank available
+[apply] GraphRAG server already healthy on port 8400 — skip start
+--- rc=0
+--- engine.env
+GRAPHRAG_ENGINE_SCRIPTS=<T>/engine/vendor/graphrag/scripts
+GRAPHRAG_ENGINE_PYTHON=<T>/home/.cache/thiscode/graphrag/venv/bin/python
+GRAPHRAG_INSTALLER=<T>/engine/scripts/install-graphrag.sh
+GRAPHRAG_DB_PATH=<T>/home/.cache/thiscode/graphrag/index/vault_graph.db
+GRAPHRAG_INDEX_DIR=<T>/home/.cache/thiscode/graphrag/index
+GRAPHRAG_PORT=8400
+=== Mac: another program on the port, without the switch (--serve)
+[apply] port 8400 is occupied but /health is not GraphRAG
+  Manual: 본 port 사용 process 확인 + cleanup 의무
+--- rc=7
+=== Linux: before the install (--check)
+python3: <T>/bin/python3
+bundled GraphRAG source: <T>/engine/vendor/graphrag/scripts present
+requirements: <T>/engine/vendor/graphrag/scripts/requirements.txt present
+venv: <T>/home/.cache/thiscode/graphrag/venv not yet (run --apply)
+GraphRAG server: not running (optional — Tier 1 fall through)
+--- rc=0
+=== Linux: preflight (--preflight)
+[preflight] Python 3.10+ check...
+  ✓ Python 3.14.0
+[preflight] disk 5GB+ check...
+  ✓ 100GB free
+[preflight] RAM check (optional local GraphRAG server = memory-heavy)...
+  ✓ RAM 64GB
+[preflight] port 8400 check...
+  ✓ port 8400 free
+[preflight] bundled GraphRAG source check...
+  ✓ bundled GraphRAG source present (1 Python files)
+--- rc=0
+=== Linux: first install (--apply)
+[preflight] Python 3.10+ check...
+  ✓ Python 3.14.0
+[preflight] disk 5GB+ check...
+  ✓ 100GB free
+[preflight] RAM check (optional local GraphRAG server = memory-heavy)...
+  ✓ RAM 64GB
+[preflight] port 8400 check...
+  ✓ port 8400 free
+[preflight] bundled GraphRAG source check...
+  ✓ bundled GraphRAG source present (1 Python files)
+[apply] (re)creating venv at <T>/home/.cache/thiscode/graphrag/venv (in-place)...
+[apply] pip install requirements (verbose for debug)...
+<pip: install --upgrade pip>
+<pip: install --retries 3 --timeout 60 -r <T>/engine/vendor/graphrag/scripts/requirements.txt>
+[apply] pip install complete — verifying installed packages...
+torch 2.16.0
+fastapi 0.115.0
+[apply] engine pointer: <T>/home/.cache/thiscode/graphrag/engine.env
+[apply] ✓ KURE-Reranker-nano in model cache — deep-search step rerank available
+[apply] ✓ engine installed — no index yet at <T>/home/.cache/thiscode/graphrag/index/vault_graph.db (server not started)
+  next: tofugraph.sh build   (KM · builds the index here)
+        <T>/engine/scripts/install-graphrag.sh --serve           (starts the server on that index)
+--- rc=0
+--- engine.env
+GRAPHRAG_ENGINE_SCRIPTS=<T>/engine/vendor/graphrag/scripts
+GRAPHRAG_ENGINE_PYTHON=<T>/home/.cache/thiscode/graphrag/venv/bin/python
+GRAPHRAG_INSTALLER=<T>/engine/scripts/install-graphrag.sh
+GRAPHRAG_DB_PATH=<T>/home/.cache/thiscode/graphrag/index/vault_graph.db
+GRAPHRAG_INDEX_DIR=<T>/home/.cache/thiscode/graphrag/index
+GRAPHRAG_PORT=8400
+=== Linux: install again, torch is there (--apply)
+[preflight] Python 3.10+ check...
+  ✓ Python 3.14.0
+[preflight] disk 5GB+ check...
+  ✓ 100GB free
+[preflight] RAM check (optional local GraphRAG server = memory-heavy)...
+  ✓ RAM 64GB
+[preflight] port 8400 check...
+  ✓ port 8400 free
+[preflight] bundled GraphRAG source check...
+  ✓ bundled GraphRAG source present (1 Python files)
+[apply] pip install requirements (verbose for debug)...
+<pip: install --upgrade pip>
+<pip: install --retries 3 --timeout 60 -r <T>/engine/vendor/graphrag/scripts/requirements.txt>
+[apply] pip install complete — verifying installed packages...
+torch 2.16.0
+fastapi 0.115.0
+[apply] engine pointer: <T>/home/.cache/thiscode/graphrag/engine.env
+[apply] ✓ KURE-Reranker-nano in model cache — deep-search step rerank available
+[apply] ✓ engine installed — no index yet at <T>/home/.cache/thiscode/graphrag/index/vault_graph.db (server not started)
+  next: tofugraph.sh build   (KM · builds the index here)
+        <T>/engine/scripts/install-graphrag.sh --serve           (starts the server on that index)
+--- rc=0
+=== Linux: start without an index (--serve)
+[serve] no index at <T>/home/.cache/thiscode/graphrag/index/vault_graph.db — run tofugraph.sh build first
+--- rc=5
+=== Linux: first start, as KM starts it (--serve)
+[serve] starting GraphRAG server (uvicorn, background) on <T>/home/.cache/thiscode/graphrag/index/vault_graph.db ...
+[serve] pid=<n> — waiting for health (20s)...
+[serve] ✓ GraphRAG server running on port 8400 (pid=<n>)
+--- rc=0
+--- started with
+-m uvicorn --app-dir <T>/engine/vendor/graphrag/scripts search_server:app --host 127.0.0.1 --port 8400
+=== Linux: check while it runs (--check)
+python3: <T>/bin/python3
+bundled GraphRAG source: <T>/engine/vendor/graphrag/scripts present
+requirements: <T>/engine/vendor/graphrag/scripts/requirements.txt present
+venv: <T>/home/.cache/thiscode/graphrag/venv present
+GraphRAG server: running on port 8400
+--- rc=0
+=== Linux: started again (--serve)
+[serve] stopping previous server pid=<n>
+[serve] starting GraphRAG server (uvicorn, background) on <T>/home/.cache/thiscode/graphrag/index/vault_graph.db ...
+[serve] pid=<n> — waiting for health (20s)...
+[serve] ✓ GraphRAG server running on port 8400 (pid=<n>)
+--- rc=0
+=== Linux: already running, no pid file (--serve)
+[apply] GraphRAG server already healthy on port 8400 — skip start
+--- rc=0
+=== Linux: install again while it runs (--apply)
+[preflight] Python 3.10+ check...
+  ✓ Python 3.14.0
+[preflight] disk 5GB+ check...
+  ✓ 100GB free
+[preflight] RAM check (optional local GraphRAG server = memory-heavy)...
+  ✓ RAM 64GB
+[preflight] port 8400 check...
+  ⚠ port 8400 in use (may be existing GraphRAG — apply will skip start)
+[preflight] bundled GraphRAG source check...
+  ✓ bundled GraphRAG source present (1 Python files)
+[apply] pip install requirements (verbose for debug)...
+<pip: install --upgrade pip>
+<pip: install --retries 3 --timeout 60 -r <T>/engine/vendor/graphrag/scripts/requirements.txt>
+[apply] pip install complete — verifying installed packages...
+torch 2.16.0
+fastapi 0.115.0
+[apply] engine pointer: <T>/home/.cache/thiscode/graphrag/engine.env
+[apply] ✓ KURE-Reranker-nano in model cache — deep-search step rerank available
+[apply] GraphRAG server already healthy on port 8400 — skip start
+--- rc=0
+--- engine.env
+GRAPHRAG_ENGINE_SCRIPTS=<T>/engine/vendor/graphrag/scripts
+GRAPHRAG_ENGINE_PYTHON=<T>/home/.cache/thiscode/graphrag/venv/bin/python
+GRAPHRAG_INSTALLER=<T>/engine/scripts/install-graphrag.sh
+GRAPHRAG_DB_PATH=<T>/home/.cache/thiscode/graphrag/index/vault_graph.db
+GRAPHRAG_INDEX_DIR=<T>/home/.cache/thiscode/graphrag/index
+GRAPHRAG_PORT=8400
+=== Linux: another program on the port, without the switch (--serve)
+[apply] port 8400 is occupied but /health is not GraphRAG
+  Manual: 본 port 사용 process 확인 + cleanup 의무
+--- rc=7
+=== WSL: before the install (--check)
+python3: <T>/bin/python3
+bundled GraphRAG source: <T>/engine/vendor/graphrag/scripts present
+requirements: <T>/engine/vendor/graphrag/scripts/requirements.txt present
+venv: <T>/home/.cache/thiscode/graphrag/venv not yet (run --apply)
+GraphRAG server: not running (optional — Tier 1 fall through)
+--- rc=0
+=== WSL: preflight (--preflight)
+[preflight] Python 3.10+ check...
+  ✓ Python 3.14.0
+[preflight] disk 5GB+ check...
+  ✓ 100GB free
+[preflight] RAM check (optional local GraphRAG server = memory-heavy)...
+  ✓ RAM 64GB
+[preflight] port 8400 check...
+  ✓ port 8400 free
+[preflight] bundled GraphRAG source check...
+  ✓ bundled GraphRAG source present (1 Python files)
+--- rc=0
+=== WSL: first install (--apply)
+[preflight] Python 3.10+ check...
+  ✓ Python 3.14.0
+[preflight] disk 5GB+ check...
+  ✓ 100GB free
+[preflight] RAM check (optional local GraphRAG server = memory-heavy)...
+  ✓ RAM 64GB
+[preflight] port 8400 check...
+  ✓ port 8400 free
+[preflight] bundled GraphRAG source check...
+  ✓ bundled GraphRAG source present (1 Python files)
+[apply] (re)creating venv at <T>/home/.cache/thiscode/graphrag/venv (in-place)...
+[apply] pip install requirements (verbose for debug)...
+<pip: install --upgrade pip>
+<pip: install --retries 3 --timeout 60 -r <T>/engine/vendor/graphrag/scripts/requirements.txt>
+[apply] pip install complete — verifying installed packages...
+torch 2.16.0
+fastapi 0.115.0
+[apply] engine pointer: <T>/home/.cache/thiscode/graphrag/engine.env
+[apply] ✓ KURE-Reranker-nano in model cache — deep-search step rerank available
+[apply] ✓ engine installed — no index yet at <T>/home/.cache/thiscode/graphrag/index/vault_graph.db (server not started)
+  next: tofugraph.sh build   (KM · builds the index here)
+        <T>/engine/scripts/install-graphrag.sh --serve           (starts the server on that index)
+--- rc=0
+--- engine.env
+GRAPHRAG_ENGINE_SCRIPTS=<T>/engine/vendor/graphrag/scripts
+GRAPHRAG_ENGINE_PYTHON=<T>/home/.cache/thiscode/graphrag/venv/bin/python
+GRAPHRAG_INSTALLER=<T>/engine/scripts/install-graphrag.sh
+GRAPHRAG_DB_PATH=<T>/home/.cache/thiscode/graphrag/index/vault_graph.db
+GRAPHRAG_INDEX_DIR=<T>/home/.cache/thiscode/graphrag/index
+GRAPHRAG_PORT=8400
+=== WSL: install again, torch is there (--apply)
+[preflight] Python 3.10+ check...
+  ✓ Python 3.14.0
+[preflight] disk 5GB+ check...
+  ✓ 100GB free
+[preflight] RAM check (optional local GraphRAG server = memory-heavy)...
+  ✓ RAM 64GB
+[preflight] port 8400 check...
+  ✓ port 8400 free
+[preflight] bundled GraphRAG source check...
+  ✓ bundled GraphRAG source present (1 Python files)
+[apply] pip install requirements (verbose for debug)...
+<pip: install --upgrade pip>
+<pip: install --retries 3 --timeout 60 -r <T>/engine/vendor/graphrag/scripts/requirements.txt>
+[apply] pip install complete — verifying installed packages...
+torch 2.16.0
+fastapi 0.115.0
+[apply] engine pointer: <T>/home/.cache/thiscode/graphrag/engine.env
+[apply] ✓ KURE-Reranker-nano in model cache — deep-search step rerank available
+[apply] ✓ engine installed — no index yet at <T>/home/.cache/thiscode/graphrag/index/vault_graph.db (server not started)
+  next: tofugraph.sh build   (KM · builds the index here)
+        <T>/engine/scripts/install-graphrag.sh --serve           (starts the server on that index)
+--- rc=0
+=== WSL: start without an index (--serve)
+[serve] no index at <T>/home/.cache/thiscode/graphrag/index/vault_graph.db — run tofugraph.sh build first
+--- rc=5
+=== WSL: first start, as KM starts it (--serve)
+[serve] starting GraphRAG server (uvicorn, background) on <T>/home/.cache/thiscode/graphrag/index/vault_graph.db ...
+[serve] pid=<n> — waiting for health (20s)...
+[serve] ✓ GraphRAG server running on port 8400 (pid=<n>)
+--- rc=0
+--- started with
+-m uvicorn --app-dir <T>/engine/vendor/graphrag/scripts search_server:app --host 127.0.0.1 --port 8400
+=== WSL: check while it runs (--check)
+python3: <T>/bin/python3
+bundled GraphRAG source: <T>/engine/vendor/graphrag/scripts present
+requirements: <T>/engine/vendor/graphrag/scripts/requirements.txt present
+venv: <T>/home/.cache/thiscode/graphrag/venv present
+GraphRAG server: running on port 8400
+--- rc=0
+=== WSL: started again (--serve)
+[serve] stopping previous server pid=<n>
+[serve] starting GraphRAG server (uvicorn, background) on <T>/home/.cache/thiscode/graphrag/index/vault_graph.db ...
+[serve] pid=<n> — waiting for health (20s)...
+[serve] ✓ GraphRAG server running on port 8400 (pid=<n>)
+--- rc=0
+=== WSL: already running, no pid file (--serve)
+[apply] GraphRAG server already healthy on port 8400 — skip start
+--- rc=0
+=== WSL: install again while it runs (--apply)
+[preflight] Python 3.10+ check...
+  ✓ Python 3.14.0
+[preflight] disk 5GB+ check...
+  ✓ 100GB free
+[preflight] RAM check (optional local GraphRAG server = memory-heavy)...
+  ✓ RAM 64GB
+[preflight] port 8400 check...
+  ⚠ port 8400 in use (may be existing GraphRAG — apply will skip start)
+[preflight] bundled GraphRAG source check...
+  ✓ bundled GraphRAG source present (1 Python files)
+[apply] pip install requirements (verbose for debug)...
+<pip: install --upgrade pip>
+<pip: install --retries 3 --timeout 60 -r <T>/engine/vendor/graphrag/scripts/requirements.txt>
+[apply] pip install complete — verifying installed packages...
+torch 2.16.0
+fastapi 0.115.0
+[apply] engine pointer: <T>/home/.cache/thiscode/graphrag/engine.env
+[apply] ✓ KURE-Reranker-nano in model cache — deep-search step rerank available
+[apply] GraphRAG server already healthy on port 8400 — skip start
+--- rc=0
+--- engine.env
+GRAPHRAG_ENGINE_SCRIPTS=<T>/engine/vendor/graphrag/scripts
+GRAPHRAG_ENGINE_PYTHON=<T>/home/.cache/thiscode/graphrag/venv/bin/python
+GRAPHRAG_INSTALLER=<T>/engine/scripts/install-graphrag.sh
+GRAPHRAG_DB_PATH=<T>/home/.cache/thiscode/graphrag/index/vault_graph.db
+GRAPHRAG_INDEX_DIR=<T>/home/.cache/thiscode/graphrag/index
+GRAPHRAG_PORT=8400
+=== WSL: another program on the port, without the switch (--serve)
+[apply] port 8400 is occupied but /health is not GraphRAG
+  Manual: 본 port 사용 process 확인 + cleanup 의무
+--- rc=7

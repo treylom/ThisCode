@@ -38,11 +38,10 @@ python3 merge_apply.py
 
 ## 재발 방지 가드 (필수 — 없으면 증분 색인이 라벨을 되돌림)
 
-증분 스크립트(incremental.py)의 **modified 노트 재추출 DELETE**를 generic 한정으로:
-
-```sql
-DELETE FROM relationships WHERE source_note = ? AND type IN ('related_to','mentions')
-```
+**이 저장소의 `incremental.py` 에는 이미 들어 있음(고칠 것 없음).** modified 노트를 다시 읽을 때 본문에서 온
+관계만 지움: `entity_extractor.is_from_note_text`(근거 글이 `[[`·`#` 로 시작하고 id 가 두 끝과 타입으로 만든 값과 같음).
+타입을 바꾼 관계와 손으로 넣은 관계는 여기에 걸리지 않아 남음. 타입만 보고 지우는
+`… AND type IN ('related_to','mentions')` 로 되돌리면 손으로 넣은 `mentions`·`related_to` 가 사라짐.
 
 - ⚠️ **deleted 노트 정리 DELETE에는 걸지 말 것** (노트가 사라진 경우 전삭이 정답 — 가드 시 orphan 잔존)
 - ⚠️ **검색 서버가 incremental 모듈을 import 하는 구조면 서버 재시작 필수** — 장수 프로세스는 가드 이전 모듈을 메모리에 들고 있어, 재시작 없이 증분 재개 시 가드 무효

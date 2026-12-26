@@ -11,6 +11,7 @@ Python 3.12 compatible
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
@@ -63,6 +64,13 @@ def compute_frontmatter_hash(frontmatter: dict) -> str:
     graph_fm = {k: v for k, v in frontmatter.items() if k in _GRAPH_FIELDS}
     payload = json.dumps(graph_fm, sort_keys=True, ensure_ascii=False, cls=_DateSafeEncoder)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def check_frontmatter(frontmatter: dict) -> None:
+    """Raises for a header that YAML can read but the index cannot hold (e.g. keys of which one is a number and
+    one a word, a half of a character pair): it counts as one that cannot be read."""
+    compute_content_hash("", frontmatter)
+    compute_frontmatter_hash(frontmatter)
 
 
 # ---------------------------------------------------------------------------
@@ -250,6 +258,29 @@ def get_connection(db_path: str | Path, validate: bool = True) -> sqlite3.Connec
     conn.executescript(_SCHEMA_SQL)
     create_fts5_tables(conn)
     conn.commit()
+    return conn
+
+
+def open_to_look(db_path: str | Path) -> sqlite3.Connection:
+    """For the commands that only look: nothing is written, not even the tables that a newer version adds (they are
+    there for this connection only). When there is no index yet: an empty one in memory, and no file."""
+    path = validate_db_path(db_path)
+    if path.exists():
+        with contextlib.closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+            ours = conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('note_graph_state', 'entities')").fetchone()[0]
+        if ours == 2:
+            conn = sqlite3.connect(str(path))
+            conn.row_factory = sqlite3.Row
+            there = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            for table in re.findall(r"CREATE TABLE IF NOT EXISTS (\w+) \(.*?\n\);", _SCHEMA_SQL, re.S):
+                if table not in there:
+                    body = re.search(rf"CREATE TABLE IF NOT EXISTS {table} (\(.*?\n\));", _SCHEMA_SQL, re.S).group(1)
+                    conn.execute(f"CREATE TEMP TABLE {table} {body}")
+            conn.commit()
+            return conn
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(_SCHEMA_SQL)
     return conn
 
 

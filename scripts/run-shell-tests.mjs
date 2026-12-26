@@ -34,6 +34,12 @@ const SAFE_SHELL_TESTS = Object.freeze([
   'tests/init/test-skill-init.sh',
   'tests/push/test-classify-push-diff.sh',
   'tests/router/test-route-model.sh',
+  'tests/test-install-graphrag-get-pip.sh',
+  'tests/test-install-graphrag-wsl-disk.sh',
+  'tests/test-install-graphrag-cpu-torch.sh',
+  'tests/test-install-graphrag-port-auto.sh',
+  'tests/test-install-graphrag-port-cases.sh',
+  'tests/test-install-graphrag-screens.sh',
   'tests/test-install-vault-search.sh',
   'tests/test-km-version.sh',
 ]);

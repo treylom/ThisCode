@@ -249,7 +249,7 @@ plugin_installed_scope() {
       try {
         const plugins = JSON.parse(input);
         const found = Array.isArray(plugins) && plugins.find(
-          (plugin) => plugin && plugin.id === "thiscode@thiscode-marketplace"
+          (plugin) => plugin && ["thiscode@thiscode-marketplace", "thiscode@tofukyung-plugins"].includes(plugin.id)
         );
         if (!found) process.exit(1);
         process.stdout.write(String(found.scope || "unknown"));

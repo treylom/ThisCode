@@ -70,6 +70,7 @@ class EmbeddingDeviceTest(unittest.TestCase):
              patch.dict(os.environ, {'GRAPHRAG_EMBED_DEVICE': 'mps'}, clear=False), \
              patch.object(embedding_worker.embedding_index, 'build_index', side_effect=fake_build):
             root = Path(tmp)
+            (root / 'vault').mkdir()
             result = embedding_worker.build_and_promote(
                 root=root,
                 vault_path=root / 'vault',

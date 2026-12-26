@@ -31,6 +31,7 @@ from frontmatter_sync import sync_frontmatter_to_graph
 from graphrag_core import close_connection, create_fts5_tables, get_connection, populate_fts5
 from incremental import detect_changes, incremental_update
 from km_rerank_index import RerankIndex, note_path
+from vault_filter import VaultUnavailable, check_vault
 
 PROJECT_DIR = Path(__file__).resolve().parents[3]
 # v2.3.1: env override + CI fresh env 안 graceful start (vault_graph.db anchor 없어도 server up)
@@ -42,10 +43,7 @@ DEFAULT_INDEX_DIR = Path(os.environ.get(
     "GRAPHRAG_INDEX_DIR",
     str(PROJECT_DIR / graph_search.DEFAULT_INDEX_DIR),
 ))
-DEFAULT_VAULT_PATH = Path(os.environ.get(
-    "GRAPHRAG_VAULT_PATH",
-    "<vault>",
-))
+DEFAULT_VAULT_PATH = Path(os.environ.get("GRAPHRAG_VAULT_PATH") or "<vault>")
 ALLOWED_ORIGINS = [
     "http://127.0.0.1:3748",
     "http://localhost:3748",
@@ -296,6 +294,7 @@ def _run_incremental_index_update(
     index_p = Path(index_dir)
 
     _set_index_update_status(phase="detect_changes")
+    check_vault(vault_p, db_p, index_p)
     conn = get_connection(str(db_p))
     try:
         changes = detect_changes(conn, vault_p)
@@ -585,6 +584,10 @@ async def update_index(
         db_path = Path(getattr(app.state, "db_path", str(DEFAULT_DB_PATH)))
         index_dir = Path(getattr(app.state, "index_dir", str(DEFAULT_INDEX_DIR)))
         vault = Path(vault_path) if vault_path else DEFAULT_VAULT_PATH
+        try:
+            check_vault(vault)
+        except VaultUnavailable as e:
+            raise HTTPException(status_code=400, detail=str(e))
 
         background_tasks.add_task(
             _execute_index_update_background,

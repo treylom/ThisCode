@@ -508,7 +508,8 @@ class SearchServerIndexUpdateTest(unittest.TestCase):
     def test_run_incremental_update_skips_embeddings_when_no_files_changed(self):
         import search_server
 
-        with patch.object(search_server, 'get_connection', return_value='WRITE_CONN'), \
+        with patch.object(search_server, 'check_vault'), \
+             patch.object(search_server, 'get_connection', return_value='WRITE_CONN'), \
              patch.object(search_server, 'detect_changes', return_value={'added': [], 'modified': [], 'deleted': []}), \
              patch.object(search_server, 'sync_frontmatter_to_graph', create=True) as sync_aliases, \
              patch.object(search_server, 'create_fts5_tables'), \
@@ -539,7 +540,8 @@ class SearchServerIndexUpdateTest(unittest.TestCase):
     def test_run_incremental_update_syncs_frontmatter_aliases_when_files_changed(self):
         import search_server
 
-        with patch.object(search_server, 'get_connection', return_value='WRITE_CONN'), \
+        with patch.object(search_server, 'check_vault'), \
+             patch.object(search_server, 'get_connection', return_value='WRITE_CONN'), \
              patch.object(search_server, 'detect_changes', return_value={'added': [], 'modified': ['note.md'], 'deleted': []}), \
              patch.object(search_server, 'incremental_update', return_value={'added': 0, 'modified': 1, 'deleted': 0, 'errors': 0}), \
              patch.object(search_server, 'run_community_detection', return_value={'updated': True}), \
@@ -609,7 +611,8 @@ class SearchServerIndexUpdateTest(unittest.TestCase):
                      'entity_index': 'ENTITY_INDEX',
                  }) as load_state, \
                  patch.object(search_server, '_replace_runtime_state') as replace_state, \
-                 patch.object(search_server.graph_search, 'clear_hybrid_cache') as clear_hybrid:
+                 patch.object(search_server.graph_search, 'clear_hybrid_cache') as clear_hybrid, \
+                 patch.object(search_server, 'check_vault'):
                 data = asyncio.run(search_server.update_index(background_tasks, vault_path='/tmp/vault'))
 
                 self.assertEqual(data['status'], 'accepted')

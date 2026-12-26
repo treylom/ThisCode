@@ -73,12 +73,14 @@ def _get_vault(config: dict, override: str | None = None) -> str:
 def cmd_build(args: argparse.Namespace, config: dict) -> int:
     """Full build: bootstrap → communities → frontmatter sync (dry-run) → word index → dense vectors."""
     from graphrag_core import get_connection, close_connection
-    from bootstrap import bootstrap_from_vault, bootstrap_from_cortex
+    from bootstrap import bootstrap_from_vault, bootstrap_from_cortex, not_stored_line
     from community_detector import build_networkx_graph, run_community_detection
 
     db = _get_db(config, args.db)
     vault = _get_vault(config, args.vault)
 
+    from vault_filter import check_vault
+    check_vault(vault, db)
     conn = get_connection(db)
 
     # 1. Bootstrap
@@ -112,9 +114,8 @@ def cmd_build(args: argparse.Namespace, config: dict) -> int:
     # 3. Frontmatter sync (dry-run by default)
     print("[3/3] Frontmatter sync (dry-run)...")
     from frontmatter_sync import sync_graph_to_frontmatter
-    sync_stats = sync_graph_to_frontmatter(conn, vault, dry_run=not args.apply)
-    mode = "APPLIED" if args.apply else "DRY RUN"
-    print(f"  [{mode}] {sync_stats}")
+    sync_stats = sync_graph_to_frontmatter(conn, vault, dry_run=True)
+    print(f"  [DRY RUN] {sync_stats}")
 
     # 4. Word index — the sparse channel reads entities_fts; without this a fresh build
     #    answered every query from dense alone (entities_fts = 0 rows; fixed in KM 2.0.2).
@@ -133,8 +134,12 @@ def cmd_build(args: argparse.Namespace, config: dict) -> int:
         build_index(vault_path=vault, db_path=db, output_dir=index_dir)
         build_entity_index(db_path=db, output_dir=index_dir)
         print(f"Embeddings: built in {index_dir}")
-    print("Build complete.")
-    return 0
+    not_stored = stats.get("not_stored", [])
+    print(f"Build complete, but {not_stored_line(not_stored)}" if not_stored else "Build complete.")
+    if args.apply:
+        from frontmatter_sync import NOTE_WRITE_DISABLED_MESSAGE
+        print(NOTE_WRITE_DISABLED_MESSAGE)
+    return 1 if not_stored else 0
 
 
 # ---------------------------------------------------------------------------
@@ -151,6 +156,8 @@ def cmd_update(args: argparse.Namespace, config: dict) -> int:
     db = _get_db(config, args.db)
     vault = _get_vault(config, args.vault)
 
+    from vault_filter import check_vault
+    check_vault(vault, db)
     conn = get_connection(db)
     changes = detect_changes(conn, vault)
     total = sum(len(v) for v in changes.values())
@@ -159,7 +166,8 @@ def cmd_update(args: argparse.Namespace, config: dict) -> int:
           f"modified={len(changes['modified'])}, deleted={len(changes['deleted'])}")
 
     if total == 0:
-        print("No changes detected. Up to date.")
+        errors = incremental_update(conn, vault, changes)["errors"]  # (what was set aside, when its note is there after all)
+        print("No note has changed." if errors else "No changes detected. Up to date.")
         close_connection(conn)
         if args.rebuild_embeddings:
             from embedding_index import build_entity_index, build_index
@@ -169,7 +177,7 @@ def cmd_update(args: argparse.Namespace, config: dict) -> int:
             if not args.skip_entity_embeddings:
                 build_entity_index(db_path=db, output_dir=index_dir)
             print(f"Embeddings: rebuilt in {index_dir}")
-        return 0
+        return 1 if errors else 0
 
     stats = incremental_update(conn, vault, changes, use_llm=args.llm)
     print(f"Update: {stats}")
@@ -195,7 +203,7 @@ def cmd_update(args: argparse.Namespace, config: dict) -> int:
             build_entity_index(db_path=db, output_dir=index_dir)
         print(f"Embeddings: rebuilt in {index_dir}")
 
-    return 0
+    return 1 if stats["errors"] else 0
 
 
 # ---------------------------------------------------------------------------
@@ -204,18 +212,23 @@ def cmd_update(args: argparse.Namespace, config: dict) -> int:
 
 def cmd_sync(args: argparse.Namespace, config: dict) -> int:
     """Sync frontmatter ↔ DB."""
-    from graphrag_core import get_connection, close_connection
+    from graphrag_core import get_connection, close_connection, open_to_look
     from frontmatter_sync import sync_graph_to_frontmatter, sync_frontmatter_to_graph
+
+    if args.apply and args.direction in ("to-frontmatter", "both"):
+        from frontmatter_sync import NOTE_WRITE_DISABLED_MESSAGE
+        print(NOTE_WRITE_DISABLED_MESSAGE, file=sys.stderr)
+        return 3
 
     db = _get_db(config, args.db)
     vault = _get_vault(config, args.vault)
-    conn = get_connection(db)
+    from vault_filter import check_vault
+    check_vault(vault, db)
+    conn = open_to_look(db) if args.direction == "to-frontmatter" else get_connection(db)
 
     if args.direction in ("to-frontmatter", "both"):
-        dry_run = not args.apply
-        result = sync_graph_to_frontmatter(conn, vault, dry_run=dry_run)
-        mode = "APPLIED" if args.apply else "DRY RUN"
-        print(f"[DB→Frontmatter {mode}] updated={result['updated']}, "
+        result = sync_graph_to_frontmatter(conn, vault, dry_run=True)
+        print(f"[DB→Frontmatter DRY RUN] updated={result['updated']}, "
               f"skipped={result['skipped']}, errors={result['errors']}")
 
     if args.direction in ("to-db", "both"):
@@ -367,23 +380,15 @@ def _pretty_print_search(result: dict) -> None:
 
 def cmd_bootstrap(args: argparse.Namespace, config: dict) -> int:
     """Bootstrap index from cortex.db or vault."""
-    from bootstrap import main as bootstrap_main
+    from bootstrap import main, not_stored_line, rebuild
 
     db = _get_db(config, args.db)
     vault = _get_vault(config, args.vault)
 
-    if args.force:
-        from graphrag_core import get_connection, close_connection
-        conn = get_connection(db)
-        conn.execute("DELETE FROM entities")
-        conn.execute("DELETE FROM relationships")
-        conn.execute("DELETE FROM note_graph_state")
-        conn.commit()
-        close_connection(conn)
-        print("DB cleared for forced re-bootstrap.")
-
-    bootstrap_main(vault_path=vault, db_path=db, cortex_db=args.cortex)
-    return 0
+    not_stored = (rebuild if args.force else main)(vault_path=vault, db_path=db, cortex_db=args.cortex)
+    if not_stored:
+        print(not_stored_line(not_stored))
+    return 1 if not_stored else 0
 
 
 # ---------------------------------------------------------------------------
@@ -404,7 +409,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # build
     p_build = sub.add_parser("build", help="Full build: bootstrap + communities + sync")
-    p_build.add_argument("--apply", action="store_true", help="Apply frontmatter sync (default: dry-run)")
+    p_build.add_argument("--apply", action="store_true", help="Note writing is turned off in this version: the index is built, notes are not changed")
     p_build.add_argument("--skip-embeddings", action="store_true",
                          help="Skip dense note/entity vectors (word index only)")
 
@@ -424,7 +429,7 @@ def build_parser() -> argparse.ArgumentParser:
                         choices=["to-frontmatter", "to-db", "both"],
                         default="to-frontmatter")
     p_sync.add_argument("--apply", action="store_true",
-                        help="Apply changes to files (default: dry-run for to-frontmatter)")
+                        help="Note writing is turned off in this version: exits non-zero for to-frontmatter/both")
 
     # status
     p_status = sub.add_parser("status", help="Print DB statistics + TBox + TDA")
@@ -470,7 +475,12 @@ def main() -> int:
         parser.print_help()
         return 1
 
-    return handler(args, config)
+    from vault_filter import VaultUnavailable
+    try:
+        return handler(args, config)
+    except VaultUnavailable as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

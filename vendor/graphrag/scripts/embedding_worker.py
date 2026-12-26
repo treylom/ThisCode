@@ -8,6 +8,7 @@ separate cutover gate.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -22,16 +23,14 @@ from typing import Any, Callable
 import numpy as np
 
 import embedding_index
+from vault_filter import VaultUnavailable, check_vault
 
 PROJECT_DIR = Path(__file__).resolve().parents[3]
 DEFAULT_ROOT = Path(os.environ.get(
     "GRAPHRAG_GENERATION_ROOT",
     str(PROJECT_DIR / ".team-os/graphrag/index-generations"),
 ))
-DEFAULT_VAULT_PATH = Path(os.environ.get(
-    "GRAPHRAG_VAULT_PATH",
-    "<vault>",
-))
+DEFAULT_VAULT_PATH = os.environ.get("GRAPHRAG_VAULT_PATH") or "<vault>"
 DEFAULT_DB_PATH = Path(os.environ.get(
     "GRAPHRAG_DB_PATH",
     str(PROJECT_DIR / ".team-os/graphrag/index/vault_graph.db"),
@@ -201,19 +200,44 @@ class PendingQueue:
         )
 
     def _consume(self) -> dict[str, Any] | None:
+        # Taken away in one step, so a request that comes meanwhile is a new file and stays.
+        taken = self.pending_path.with_name(f".{self.pending_path.name}.{os.getpid()}.{uuid.uuid4().hex}.taken")
         try:
-            payload = _read_json(self.pending_path)
+            os.replace(self.pending_path, taken)
         except FileNotFoundError:
             return None
-        self.pending_path.unlink(missing_ok=True)
+        try:
+            payload = _read_json(taken)
+        finally:
+            taken.unlink(missing_ok=True)
         return payload if isinstance(payload, dict) else {}
+
+    def _put_back(self, payload: dict[str, Any]) -> None:
+        """In one step too, and never over a newer request."""
+        whole = self.pending_path.with_name(f".{self.pending_path.name}.{os.getpid()}.{uuid.uuid4().hex}.back")
+        _atomic_write_json(whole, payload)
+        try:
+            os.link(whole, self.pending_path)
+        except FileExistsError:
+            pass
+        except OSError:  # a disk without hard links
+            with contextlib.suppress(FileExistsError), self.pending_path.open("x", encoding="utf-8") as f:
+                f.write(whole.read_text(encoding="utf-8"))
+        finally:
+            whole.unlink(missing_ok=True)
 
     def drain(
         self,
         run_once: Callable[[dict[str, Any]], None],
         *,
         max_jobs: int = 2,
+        ready: Callable[[], None] = lambda: None,
     ) -> int:
+        """``ready`` is called before a request is taken, and when the work on it failed. When it raises, the request
+        is there for the next run: it was not taken, or it is put back unless a newer one has come."""
+        if not self.pending_path.exists():
+            return 0
+        ready()
         self.state_dir.mkdir(parents=True, exist_ok=True)
         with self.lock_path.open("a+") as lock_handle:
             try:
@@ -222,10 +246,20 @@ class PendingQueue:
                 return 0
             completed = 0
             while completed < max_jobs:
+                if self.pending_path.exists():
+                    ready()
                 payload = self._consume()
                 if payload is None:
                     break
-                run_once(payload)
+                try:
+                    run_once(payload)
+                except Exception:
+                    try:
+                        ready()
+                    except Exception:
+                        self._put_back(payload)
+                        raise
+                    raise
                 completed += 1
             return completed
 
@@ -275,6 +309,7 @@ def build_and_promote(
 ) -> dict[str, Any]:
     generation_name = time.strftime("gen-%Y%m%dT%H%M%S") + f"-{uuid.uuid4().hex[:8]}"
     started_at = time.time()
+    check_vault(vault_path, db_path, root / "current")  # before the first word is written, the status too
     _write_worker_status(
         root,
         phase="cloning",
@@ -351,7 +386,7 @@ def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("request", "run", "verify"))
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
-    parser.add_argument("--vault", type=Path, default=DEFAULT_VAULT_PATH)
+    parser.add_argument("--vault", default=DEFAULT_VAULT_PATH)  # str: Path("") would mean "."
     parser.add_argument("--db", type=Path, default=DEFAULT_DB_PATH)
     parser.add_argument("--activate-url", default=DEFAULT_ACTIVATE_URL)
     parser.add_argument("--generation", type=Path)
@@ -375,15 +410,19 @@ def main() -> int:
         queue.request({"reason": "cli"})
         return 0
 
-    completed = queue.drain(
-        lambda _payload: build_and_promote(
-            root=args.root,
-            vault_path=args.vault,
-            db_path=args.db,
-            activate_url=args.activate_url or None,
-        ),
-        max_jobs=2,
-    )
+    try:
+        completed = queue.drain(
+            lambda _payload: build_and_promote(
+                root=args.root,
+                vault_path=args.vault,
+                db_path=args.db,
+                activate_url=args.activate_url or None,
+            ),
+            max_jobs=2,
+            ready=lambda: check_vault(args.vault, args.db, args.root / "current"),
+        )
+    except VaultUnavailable as e:
+        raise SystemExit(f"error: {e}")
     print(json.dumps({"completed_jobs": completed}, ensure_ascii=False))
     return 0
 

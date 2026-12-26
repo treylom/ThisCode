@@ -104,9 +104,51 @@ def _rel_id(source_id: str, target_id: str, rel_type: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_DNS, key))
 
 
+def _is_our_id(entity_id: str) -> bool:
+    try:
+        return uuid.UUID(entity_id).version == 5
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+_RULE_WORDS_RE = re.compile(r"\[\[[^\]|#]+\]\]|#[\w/\-]+")  # what the rules write as the words: one [[link]] or one #tag
+
+
+def is_from_note_text(rel: Any) -> bool:
+    """True for a relation the rules below read in a note ([[link]], typed or not, or #tag): the text decides about it.
+    False for one that somebody added or gave another type in the index: no reading of the note brings it back.
+    What the rules write has one of their types, the words it was read from and the number made of its ends and its type."""
+    evidence = rel["evidence_text"] or ""
+    if not isinstance(evidence, str):
+        return False
+    if not evidence and rel["type"] in ("related_to", "mentions") and not _is_our_id(rel["source_id"]):
+        return True  # brought over from a .cortex.db, which kept no words
+    return rel["type"] in _RULE_TYPES and bool(_RULE_WORDS_RE.fullmatch(evidence)) and rel["id"] == _rel_id(rel["source_id"], rel["target_id"], rel["type"])
+
+
 def _reified_id(event_type: str, participant_ids: list[str]) -> str:
     key = event_type + ":" + ":".join(sorted(participant_ids))
     return str(uuid.uuid5(uuid.NAMESPACE_DNS, key))
+
+
+def is_from_note_sentence(event: Any) -> bool:
+    """The same for a row of reified_relationships: the rules below write one for a sentence with several links."""
+    try:
+        return event["event_type"] == "co_occurs" and list(json.loads(event["properties"])) == ["sentence"] and event["id"] == _reified_id("co_occurs", json.loads(event["participant_ids"]))
+    except (TypeError, ValueError):
+        return False  # somebody's own, in another form
+
+
+def reified_row(nr: ReifiedRelationship) -> dict[str, Any]:
+    return {
+        "id": nr.get("id"),
+        "event_type": nr.get("event_type"),
+        "participant_ids": json.dumps(nr.get("participant_ids", []), ensure_ascii=False),
+        "properties": json.dumps(nr.get("properties", {}), ensure_ascii=False),
+        "source_note": nr.get("source_note"),
+        "confidence": nr.get("confidence", 1.0),
+        "extracted_date": nr.get("extracted_date", _now_iso()),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -174,6 +216,10 @@ _HEADING_TO_REL: dict[str, str] = {
     "다음": "next",
     "이전": "prev",
 }
+
+
+# (The first version, 2.3, wrote every link as "cites".)
+_RULE_TYPES = {"mentions", "belongs_to", "cites", *_FM_KEY_TO_REL.values(), *_HEADING_TO_REL.values()}
 
 
 def _strip_frontmatter(content: str) -> str:
@@ -622,7 +668,8 @@ def save_to_db(
     note_path: str,
     reified: list[ReifiedRelationship] | None = None,
 ) -> None:
-    """Upsert entities, binary relationships, and reified N-ary relationships."""
+    """Upsert entities, binary relationships, and reified N-ary relationships. The caller commits, together with
+    what else it writes about the note."""
     # ABox: entities
     for e in entities:
         conn.execute(
@@ -641,6 +688,10 @@ def save_to_db(
 
     # ABox: binary relationships (with Named Graph context)
     for r in relationships:
+        cursor = conn.execute("SELECT * FROM relationships WHERE id = ?", (r.get("id"),))
+        there = cursor.fetchone()
+        if there and not is_from_note_text(dict(zip([column[0] for column in cursor.description], there))):
+            continue  # one that somebody added or gave another type stays as it is
         conn.execute(
             """
             INSERT INTO relationships
@@ -670,25 +721,22 @@ def save_to_db(
     # ABox: reified N-ary relationships
     if reified:
         for nr in reified:
+            cursor = conn.execute("SELECT * FROM reified_relationships WHERE id = ?", (nr.get("id"),))
+            there = cursor.fetchone()
+            if there and not is_from_note_sentence(dict(zip([column[0] for column in cursor.description], there))):
+                continue
             conn.execute(
                 """
                 INSERT INTO reified_relationships
                     (id, event_type, participant_ids, properties, source_note,
                      confidence, extracted_date)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (:id, :event_type, :participant_ids, :properties, :source_note, :confidence, :extracted_date)
                 ON CONFLICT(id) DO UPDATE SET
                     properties  = excluded.properties,
+                    source_note = excluded.source_note,
                     confidence  = excluded.confidence
                 """,
-                (
-                    nr.get("id"),
-                    nr.get("event_type"),
-                    json.dumps(nr.get("participant_ids", []), ensure_ascii=False),
-                    json.dumps(nr.get("properties", {}),     ensure_ascii=False),
-                    nr.get("source_note"),
-                    nr.get("confidence", 1.0),
-                    nr.get("extracted_date", _now_iso()),
-                ),
+                reified_row(nr),
             )
 
     conn.execute(
@@ -698,8 +746,6 @@ def save_to_db(
         """,
         (note_path, json.dumps([e["id"] for e in entities])),
     )
-
-    conn.commit()
 
 
 # ---------------------------------------------------------------------------
@@ -755,5 +801,6 @@ if __name__ == "__main__":
     else:
         conn = get_connection(args.db)
         save_to_db(conn, entities, relationships, str(note_path), reified)
+        conn.commit()
         close_connection(conn)
         print(f"Saved to {args.db}")

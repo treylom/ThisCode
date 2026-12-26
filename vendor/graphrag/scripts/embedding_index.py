@@ -64,7 +64,7 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     body = text[end + 4:].lstrip("\n")
     try:
         fm = yaml.safe_load(yaml_block) or {}
-    except yaml.YAMLError:
+    except Exception:  # YAMLError, and e.g. ValueError for an impossible date
         fm = {}
     return fm if isinstance(fm, dict) else {}, body
 
@@ -150,11 +150,16 @@ def build_index(vault_path: str, db_path: str, output_dir: str) -> None:
 
     Args:
         vault_path: Root directory of the Obsidian vault.
-        db_path:    Path to the SQLite DB (used only for path context; not read here).
+        db_path:    Path to the SQLite DB (only read, to refuse an empty vault when it holds notes).
         output_dir: Directory where embeddings.npy and embedding_meta.json are saved.
     """
+    from vault_filter import can_be_read, check_vault, still_there, walk_vault_md
+    check_vault(vault_path)
     vault = Path(vault_path)
     out = Path(output_dir)
+    # Scan all markdown files — exclude rule in vault_filter.py (single source of truth)
+    md_files = sorted(walk_vault_md(vault))
+    check_vault(vault_path, db_path, out, md_files=md_files)
     out.mkdir(parents=True, exist_ok=True)
 
     embeddings_file = out / "embeddings.npy"
@@ -193,9 +198,6 @@ def build_index(vault_path: str, db_path: str, output_dir: str) -> None:
             existing_meta = {}
             existing_embeddings = {}
 
-    # Scan all markdown files — exclude rule in vault_filter.py (single source of truth)
-    from vault_filter import walk_vault_md
-    md_files = sorted(walk_vault_md(vault))
     print(f"[embedding_index] Found {len(md_files)} .md files in {vault}", flush=True)
 
     texts_to_encode: list[str] = []
@@ -208,8 +210,8 @@ def build_index(vault_path: str, db_path: str, output_dir: str) -> None:
         rel = str(md.relative_to(vault))
         mtime = md.stat().st_mtime
 
-        if rel in existing_meta and existing_meta[rel].get("mtime") == mtime:
-            # Unchanged — reuse cached embedding
+        if rel in existing_meta and (existing_meta[rel].get("mtime") == mtime or not can_be_read(md)):
+            # Unchanged, or no text that can be read right now — reuse cached embedding
             final_meta.append(existing_meta[rel])
             final_vectors.append(existing_embeddings[rel])
             continue
@@ -223,6 +225,11 @@ def build_index(vault_path: str, db_path: str, output_dir: str) -> None:
         }
         new_entries.append(entry)
         texts_to_encode.append(combined)
+
+    # A note that is missing in the list only because its folder cannot be opened right now keeps its vector.
+    for rel in still_there(vault, existing_embeddings, [str(md.relative_to(vault)) for md in md_files]):
+        final_meta.append(existing_meta[rel])
+        final_vectors.append(existing_embeddings[rel])
 
     if texts_to_encode:
         model = _get_model()
@@ -441,11 +448,15 @@ def search_entities(query: str, output_dir: str, top_k: int = 20) -> list[dict[s
 # ---------------------------------------------------------------------------
 
 def _cmd_build(args: argparse.Namespace) -> None:
-    build_index(
-        vault_path=args.vault,
-        db_path=args.db,
-        output_dir=args.output,
-    )
+    from vault_filter import VaultUnavailable
+    try:
+        build_index(
+            vault_path=args.vault,
+            db_path=args.db,
+            output_dir=args.output,
+        )
+    except VaultUnavailable as e:
+        sys.exit(f"error: {e}")
 
 
 def _cmd_search(args: argparse.Namespace) -> None:

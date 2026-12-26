@@ -104,6 +104,19 @@ test('Step 7 installs at user scope, verifies registry, then skips idempotently'
   assert.equal(readFileSync(f.log, 'utf8').trim(), 'plugin list --json');
 });
 
+test('Step 7 does not install a second copy beside one from tofukyung-plugins', { skip: posixOnlySkip }, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const fake = join(f.root, 'bin', 'claude');
+  writeFileSync(fake, readFileSync(fake, 'utf8').replace('thiscode@thiscode-marketplace","scope', 'thiscode@tofukyung-plugins","scope'));
+  writeFileSync(f.state, '');
+
+  const result = runStep7(f.env);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /already installed \(scope: user\) → skip/);
+  assert.equal(readFileSync(f.log, 'utf8').trim(), 'plugin list --json');
+});
+
 test('Step 7 preserves the manual fallback when claude is absent', { skip: posixOnlySkip }, (t) => {
   const root = mkdtempSync(join(tmpdir(), 'thiscode-step7-no-claude-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

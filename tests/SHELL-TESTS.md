@@ -1,6 +1,6 @@
 # Shell-test registration policy
 
-The repository currently tracks 39 `tests/**/*.sh` files. `npm test` discovers
+The repository currently tracks 47 `tests/**/*.sh` files. `npm test` discovers
 only `tests/**/*.test.mjs`, so shell tests are registered through the explicit
 allowlist in `scripts/run-shell-tests.mjs` and the `validate-agents` workflow.
 The runner intentionally does not recurse over `tests/`: several shell tests
@@ -8,7 +8,7 @@ inspect host state, user configuration, or live services.
 
 ## CI allowlist
 
-The following 25 files are safe to run in a disposable CI checkout. They use
+The following 31 files are safe to run in a disposable CI checkout. They use
 fixed repository fixtures or temporary directories and do not contact a live
 vault, MCP, GraphRAG server, Obsidian app, or user service. They can still need
 `bash`, Node, Python, `jq`, `yq`, `ajv`, `ajv-formats`, or `rg`; the workflow
@@ -38,6 +38,12 @@ tests/init/test-setup-beginner-wizard.sh
 tests/init/test-skill-init.sh
 tests/push/test-classify-push-diff.sh
 tests/router/test-route-model.sh
+tests/test-install-graphrag-get-pip.sh
+tests/test-install-graphrag-wsl-disk.sh
+tests/test-install-graphrag-cpu-torch.sh
+tests/test-install-graphrag-port-auto.sh
+tests/test-install-graphrag-port-cases.sh
+tests/test-install-graphrag-screens.sh
 tests/test-install-vault-search.sh
 tests/test-km-version.sh
 ```

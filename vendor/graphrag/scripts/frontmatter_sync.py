@@ -7,19 +7,22 @@ DB is the source of truth; user manual additions are preserved.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import sqlite3
-import time
+import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import yaml
 
 from graphrag_core import (
     get_connection,
     close_connection,
+    check_frontmatter,
     compute_frontmatter_hash,
+    open_to_look,
 )
 
 _PROJECT_DIR = Path(__file__).resolve().parents[3]
@@ -31,9 +34,8 @@ _DEFAULT_DB = str(_PROJECT_DIR / ".team-os/graphrag/index/vault_graph.db")
 # ---------------------------------------------------------------------------
 
 GRAPH_FIELDS = {"graph_entity", "graph_community", "graph_connections"}
-BATCH_SIZE = 100
-BATCH_DELAY_SEC = 2
 MAX_CONNECTIONS_DISPLAY = 5
+_CONNECTION_STRENGTH = 0.5  # of a relation that a person wrote into graph_connections
 MAX_GRAPH_ENTITY_CHARS = 200
 MAX_GRAPH_CONNECTION_CHARS = 240
 _ESCAPE_SEQUENCE_RE = re.compile(r"\\\\|\\[nrt]|\\x[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}")
@@ -47,28 +49,52 @@ _GRAPH_CONNECTION_RE = re.compile(r"^(.+?)\s*\((\w+)\)\s*$")
 _FM_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n?", re.DOTALL)
 
 
+class UnreadableFrontmatter(ValueError):
+    """The note has a YAML block that cannot be read as key: value pairs."""
+
+
+# Writing graph fields into notes is turned off: rewriting the block re-serialises
+# every value (12:30 -> 750, 0012 -> 10, 1.10 -> 1.1, no -> false), drops
+# comments and changes line endings. There is deliberately no switch.
+NOTE_WRITE_DISABLED_MESSAGE = (
+    "Notes were not written: writing graph fields into notes is turned off in this version, "
+    "because rewriting the front matter can change your values. The index and search are not affected."
+)
+
+
+class NoteWriteDisabled(RuntimeError):
+    """Asked to write into notes."""
+
+
 def _parse_frontmatter(content: str) -> tuple[dict, str]:
-    """Return (frontmatter_dict, body_text). body_text excludes the YAML block."""
+    """Return (frontmatter_dict, body_text). body_text excludes the YAML block.
+
+    Raises UnreadableFrontmatter instead of returning {} for a block that is
+    there but cannot be read: a caller that rewrote the note would drop it.
+    """
     m = _FM_RE.match(content)
     if not m:
         return {}, content
     try:
         fm = yaml.safe_load(m.group(1)) or {}
-    except yaml.YAMLError:
-        fm = {}
+    except Exception as e:  # YAMLError, and e.g. ValueError for an impossible date
+        raise UnreadableFrontmatter(" ".join(str(e).split())) from e
+    if not isinstance(fm, dict):
+        raise UnreadableFrontmatter(f"the block is a {type(fm).__name__}, not key: value pairs")
+    try:
+        check_frontmatter(fm)
+    except Exception as e:
+        raise UnreadableFrontmatter(" ".join(str(e).split())) from e
     body = content[m.end():]
     return fm, body
 
 
-def _serialize_frontmatter(fm: dict) -> str:
-    """Render frontmatter dict back to YAML block."""
-    return "---\n" + yaml.dump(fm, allow_unicode=True, sort_keys=False, default_flow_style=False) + "---\n"
-
-
-def _rebuild_content(fm: dict, body: str) -> str:
-    if not fm:
-        return body
-    return _serialize_frontmatter(fm) + body
+def _report_unreadable(note_paths: list[str], effect: str) -> None:
+    """One line, however many notes: a vault can hold hundreds of templates with {{title}}."""
+    if note_paths:
+        more = f" and {len(note_paths) - 5} more" if len(note_paths) > 5 else ""
+        print(f"  The header (front matter) of {len(note_paths)} note(s) cannot be read, so {effect}: "
+              f"{', '.join(note_paths[:5])}{more}", file=sys.stderr)
 
 
 def _is_safe_graph_entity_name(name: str) -> bool:
@@ -191,6 +217,26 @@ def _sync_frontmatter_aliases_to_db(
 # DB → frontmatter field builders
 # ---------------------------------------------------------------------------
 
+@contextlib.contextmanager
+def _entities_by_note(conn: sqlite3.Connection) -> Iterator[None]:
+    """While open, `entities` is a temporary copy with an index on source_note.
+
+    The builders below look a note up by source_note, which the index file has no
+    index for: every note read the whole graph (8,000 notes took over an hour).
+    The copy lives in this connection only. The index file is not changed, so an
+    older one that is read-only or being written by somebody else still opens.
+    """
+    conn.execute("DROP TABLE IF EXISTS temp.entities")
+    conn.execute("CREATE TEMP TABLE entities AS SELECT id, name, source_note, community_id, centrality_score "
+                 "FROM main.entities ORDER BY rowid")
+    try:
+        conn.execute("CREATE INDEX temp.entities_by_note ON entities(source_note)")
+        conn.execute("CREATE INDEX temp.entities_by_id ON entities(id)")
+        yield
+    finally:
+        conn.execute("DROP TABLE temp.entities")
+
+
 def _build_graph_entity_field(conn: sqlite3.Connection, note_path: str) -> str | None:
     """Return the primary entity name for this note, or None."""
     row = conn.execute(
@@ -280,13 +326,19 @@ def sync_graph_to_frontmatter(
     dry_run: bool = True,
 ) -> dict[str, int]:
     """
-    Sync graph DB fields → Obsidian note frontmatter.
-    Processes in batches of 100, 2-second delay between batches.
+    Preview the graph fields that would differ in Obsidian note frontmatter.
+
+    Writing is turned off: dry_run=False raises NoteWriteDisabled before any
+    note is opened.
 
     Returns: {"updated": int, "skipped": int, "errors": int}
     """
+    if not dry_run:
+        raise NoteWriteDisabled(NOTE_WRITE_DISABLED_MESSAGE)
+
     vault = Path(vault_path)
     stats = {"updated": 0, "skipped": 0, "errors": 0}
+    unreadable: list[str] = []
 
     # Get all notes that have graph data
     notes = [
@@ -296,10 +348,8 @@ def sync_graph_to_frontmatter(
         )
     ]
 
-    for batch_start in range(0, len(notes), BATCH_SIZE):
-        batch = notes[batch_start: batch_start + BATCH_SIZE]
-
-        for note_state in batch:
+    with _entities_by_note(conn):
+        for note_state in notes:
             note_path = note_state["note_path"]
             abs_path = vault / note_path if not Path(note_path).is_absolute() else Path(note_path)
 
@@ -309,7 +359,7 @@ def sync_graph_to_frontmatter(
 
             try:
                 content = abs_path.read_text(encoding="utf-8")
-                fm, body = _parse_frontmatter(content)
+                fm, _ = _parse_frontmatter(content)
 
                 # Build DB values
                 db_entity = _build_graph_entity_field(conn, note_path)
@@ -344,25 +394,11 @@ def sync_graph_to_frontmatter(
                     stats["skipped"] += 1
                     continue
 
-                if not dry_run:
-                    new_content = _rebuild_content(new_fm, body)
-                    abs_path.write_text(new_content, encoding="utf-8")
-
-                    # Update state — mark as synced with new hash
-                    conn.execute(
-                        """UPDATE note_graph_state
-                           SET frontmatter_hash = ?, graph_synced = 1
-                           WHERE note_path = ?""",
-                        (new_fm_hash, note_path),
-                    )
-                    conn.execute(
-                        """INSERT INTO sync_log (operation, note_path, status, source)
-                           VALUES ('fm_sync_db_to_fm', ?, 'done', 'system_update')""",
-                        (note_path,),
-                    )
-                    conn.commit()
-
                 stats["updated"] += 1
+
+            except UnreadableFrontmatter:
+                stats["skipped"] += 1
+                unreadable.append(note_path)
 
             except Exception as e:
                 stats["errors"] += 1
@@ -377,10 +413,7 @@ def sync_graph_to_frontmatter(
                 except Exception:
                     pass
 
-        # Batch delay (skip if last batch)
-        if batch_start + BATCH_SIZE < len(notes):
-            time.sleep(BATCH_DELAY_SEC)
-
+    _report_unreadable(unreadable, "search does not use the title and tags written there (it does use the file name and the text)")
     return stats
 
 
@@ -399,6 +432,7 @@ def sync_frontmatter_to_graph(
     """
     vault = Path(vault_path)
     stats = {"processed": 0, "errors": 0}
+    unreadable: list[str] = []
 
     # Exclude rule — single source of truth in vault_filter.py
     from vault_filter import walk_vault_md
@@ -428,6 +462,9 @@ def sync_frontmatter_to_graph(
                     if _sync_frontmatter_aliases_to_db(conn, rel_path, fm):
                         stats["processed"] += 1
                     continue  # No user edits since last system write
+            except UnreadableFrontmatter:
+                unreadable.append(rel_path)
+                continue
             except Exception:
                 continue
 
@@ -448,10 +485,38 @@ def sync_frontmatter_to_graph(
 
             stats["processed"] += 1
 
+        except UnreadableFrontmatter:
+            unreadable.append(rel_path)
+
         except Exception as e:
             stats["errors"] += 1
 
+    _report_unreadable(unreadable, "the aliases written there were not taken into search")
     return stats
+
+
+def _connections(source_id: str, values: Any):
+    """(relation id, target id, target name, type) of every "name (type)" in graph_connections."""
+    from entity_extractor import _entity_id, _rel_id
+    for value in values if isinstance(values, list) else []:
+        m = _GRAPH_CONNECTION_RE.match(value.strip()) if _is_safe_graph_connection(value) else None
+        if m:
+            name, rel_type = m.group(1).strip(), m.group(2).strip()
+            target_id = _entity_id(name)
+            yield _rel_id(source_id, target_id, rel_type), target_id, name, rel_type
+
+
+def left_the_header(rel: Any, content: str) -> bool:
+    """True for a relation that _sync_user_connections_to_db wrote and that the header of the note no longer has."""
+    from entity_extractor import _rel_id
+    if (rel["evidence_text"], rel["strength"], rel["id"]) != (
+            None, _CONNECTION_STRENGTH, _rel_id(rel["source_id"], rel["target_id"], rel["type"])):
+        return False
+    try:
+        fm, _ = _parse_frontmatter(content)
+    except UnreadableFrontmatter:
+        return False
+    return rel["id"] not in {found[0] for found in _connections(rel["source_id"], fm.get("graph_connections"))}
 
 
 def _sync_user_connections_to_db(
@@ -460,8 +525,6 @@ def _sync_user_connections_to_db(
     connections: list[str],
 ) -> None:
     """Parse user-added connections and ensure entities/relationships exist in DB."""
-    import uuid
-
     source_row = conn.execute(
         "SELECT id FROM entities WHERE source_note = ? LIMIT 1", (note_path,)
     ).fetchone()
@@ -469,16 +532,8 @@ def _sync_user_connections_to_db(
         return
 
     source_id = source_row["id"]
-    for conn_str in connections:
-        if not _is_safe_graph_connection(conn_str):
-            continue
-        m = _GRAPH_CONNECTION_RE.match(conn_str.strip())
-        if not m:
-            continue
-        target_name, rel_type = m.group(1).strip(), m.group(2).strip()
-
+    for rel_id, target_id, target_name, rel_type in _connections(source_id, connections):
         # Ensure target entity exists
-        target_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, target_name.lower()))
         conn.execute(
             """INSERT INTO entities (id, name, type) VALUES (?, ?, 'concept')
                ON CONFLICT(id) DO NOTHING""",
@@ -486,12 +541,11 @@ def _sync_user_connections_to_db(
         )
 
         # Ensure relationship exists
-        rel_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{source_id}:{target_id}:{rel_type}"))
         conn.execute(
             """INSERT INTO relationships (id, source_id, target_id, type, strength, source_note)
-               VALUES (?, ?, ?, ?, 0.5, ?)
+               VALUES (?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO NOTHING""",
-            (rel_id, source_id, target_id, rel_type, note_path),
+            (rel_id, source_id, target_id, rel_type, _CONNECTION_STRENGTH, note_path),
         )
 
     conn.commit()
@@ -510,19 +564,26 @@ if __name__ == "__main__":
     parser.add_argument("--vault", default="<vault>")
     sub = parser.add_subparsers(dest="direction", required=True)
 
-    p_to_fm = sub.add_parser("to-frontmatter", help="DB → frontmatter (default dry-run)")
-    p_to_fm.add_argument("--apply", action="store_true", help="Actually write files (default: dry-run)")
+    p_to_fm = sub.add_parser("to-frontmatter", help="DB → frontmatter (preview only)")
+    p_to_fm.add_argument("--apply", action="store_true", help="Turned off in this version: exits non-zero")
 
     sub.add_parser("to-db", help="frontmatter → DB (user edits)")
 
     args = parser.parse_args()
-    conn = get_connection(args.db)
+    if args.direction == "to-frontmatter" and args.apply:
+        print(NOTE_WRITE_DISABLED_MESSAGE, file=sys.stderr)
+        sys.exit(3)
+    if args.direction == "to-db":
+        from vault_filter import VaultUnavailable, check_vault
+        try:
+            check_vault(args.vault, args.db)
+        except VaultUnavailable as e:
+            sys.exit(f"error: {e}")
+    conn = open_to_look(args.db) if args.direction == "to-frontmatter" else get_connection(args.db)
 
     if args.direction == "to-frontmatter":
-        dry_run = not args.apply
-        result = sync_graph_to_frontmatter(conn, args.vault, dry_run=dry_run)
-        mode = "DRY RUN" if dry_run else "APPLIED"
-        print(f"[{mode}] updated={result['updated']}, skipped={result['skipped']}, errors={result['errors']}")
+        result = sync_graph_to_frontmatter(conn, args.vault, dry_run=True)
+        print(f"[DRY RUN] updated={result['updated']}, skipped={result['skipped']}, errors={result['errors']}")
     elif args.direction == "to-db":
         result = sync_frontmatter_to_graph(conn, args.vault)
         print(f"processed={result['processed']}, errors={result['errors']}")

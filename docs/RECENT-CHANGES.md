@@ -27,6 +27,176 @@ auto-activate. The `/thiscode:setup` skill drives this step.
 
 ---
 
+## 2026-12-26 — ThisCode 1.6.1 GraphRAG install and index fixes
+
+- **Turned off: the engine no longer writes into your notes.** `build --apply` and
+  `sync --apply` used to add `graph_entity`, `graph_community` and `graph_connections`
+  to the header of a note (the lines between the two `---` at the top). To do that they
+  wrote the top of the note anew, which could change or remove what was there. Now
+  `build --apply` builds the index as usual and says in one line that the notes were not
+  written, and `sync --apply` stops with exit code 3 (`sync --direction to-db`, which only
+  reads your notes, works as before). Search does not need those lines.
+  Without `--apply` nothing was ever written into your notes, and KM does not add it by
+  itself.
+- **If you ever used `--apply`** after `build` or `sync`, check your notes once, and soon:
+  [how to find and restore them](#2026-12-25--check-your-notes-if-you-built-the-index-with---apply)
+  ([한국어](#노트-확인-안내)). This version does not bring back what was changed.
+- `update` and `build` no longer empty the index when the vault folder is not there (a
+  moved folder, a drive that is not connected, a typing mistake), or when it has no notes
+  that can be read and the index has some. They stop with exit code 2, say which folder they
+  looked in, and leave the index as it was: the database and the vector files. (A database
+  that another program has open is looked at in a copy in the system's temporary folder,
+  which is removed again.) If your index was
+  emptied that way before, build it once more with the right folder. Your notes were not
+  touched.
+- `update` keeps notes in the index when their folder is there but cannot be opened right
+  now, and says how many. A note that is a link leaves the index when the file it points to
+  is not there; it comes back with the next `update` after the file is back.
+- `bootstrap --force` builds the new index in the system's temporary folder and puts it in at the end, all at once. So
+  the old one stays when you stop it, or when it could not read or write all of the notes that were in it; it says which. If
+  one of them cannot be read any more, fix or delete that note first. (While it works it needs room for a second index in
+  the temporary folder, and at the end as much next to the index. If it is killed, a folder `tmp…` can stay there.)
+- A note that is not UTF-8 text (any more) keeps the vector it has until it can be read again.
+  `update` names such notes in one line and leaves what the index has of them as it is. If you
+  moved a note and it cannot be read in its new folder, the index keeps the old place until it can. For the
+  same reason a note that you deleted stays while another one of its name cannot be read: `update` names both.
+  (Notes that you move into a folder that cannot be opened are deleted for `update`, until it can be opened.)
+- A file whose name is not UTF-8 text (Linux allows that) is left out and named. It used to stop `update`.
+- On a Mac some programs write a name like `회의록` in another way when they move the file (each letter in
+  parts). The relations you added to the note stay in the index then too, under the name as it was written before.
+- When you edit a note with `aliases`, its links and its other names stay in the index.
+- When you move a note to another folder, `update` keeps its links. Before, they were gone from
+  the index without a word. If you moved notes with an earlier version, `build` once brings
+  the links back.
+- A link, a tag or a sentence that you take out of a note leaves the index with the next `update`
+  or `build`. An earlier version could leave them in it: `build` once takes them out. Three cases
+  are different. A link that you gave a type yourself (`relabel/`) stays. When you only change
+  the `graph_connections` line of a header, `update` does not see it; it goes with the next other
+  change of the note, or with `bootstrap --force`. And in a header that cannot be read, `update` does not see a
+  change; `build` does.
+- `build` over an index that is there now also takes out the notes that are not in the folder any
+  more, as `update` does. If you give it another folder, the index is that folder's afterwards.
+- When notes in different folders have the same name (`shop/README.md` and `blog/README.md`)
+  and share a link or a tag, `update` keeps it as long as one of them still has it.
+- Not repaired yet, and the same in 1.6.0: `graph_connections` that you write in the header of a note are taken into the
+  index by `sync --direction to-db` and by the search server when it takes in changed notes, not by `build` or `update`.
+  Even then they can be missing when another note that links to this one, or one with the same name, was read before it;
+  which note is read first depends on your disk. Only entries written as `"name (type)"` are read. A `[[link]]` in the
+  text of the note is not affected.
+- `update` and `bootstrap --force` keep the relations you added to the index yourself, whatever
+  their type, and the types you gave to links with the tools in `relabel/`, with the words and
+  numbers written there. Notes of one name are one entry in the index: when one of them goes, they are the other one's.
+  When no note has the name any more, they are set aside in the index file, where search does not see them, and a note of
+  that name gets them back. So they stay however often you move a note, also while the index is being made, and a new note
+  with the name of a deleted one has them too. A note that got another name counts as a new one, as before: what you added
+  stays with the old name. (A
+  `related_to` or `mentions` without any words that starts at an entry whose id is not the engine's
+  counts as one from an old `.cortex.db` and follows the text of the note. One with an id, a type and words just as
+  the engine writes them counts as the engine's, also with the type `cites`, which the first version gave every link.
+  If you added a column to a table of the index, it stays, with what you wrote there in rows of your own (if you
+  rename or drop it while a note is away, your row comes back without that value, which is kept in the table `set_aside`); the rows
+  that the engine makes from a note are made anew, without it, as before. If a trigger of your own in the index refuses a
+  row that you added, the row waits in `set_aside` too, and the first `update` without the trigger puts it back.
+  Known limit: this does not hold for a trigger on the table `set_aside` itself, or one that deletes a row after it was
+  updated. With such a trigger a row that you added can be lost without a word.)
+- `update` takes in a note as a whole or not at all: its links, its other names and its entry in
+  the index. If the index cannot be written for one, it stays as it was, `update` names it and ends with exit code 1, and
+  the next `update` tries again. After an `update` that was stopped half way, the next one goes
+  on from there (a sentence that two notes share can be missing until the next `build`). `build` and `bootstrap` also name the notes that could not be written, and end with exit code 1.
+  A note that you change or move while they run is right after the next `update` or `build`.
+- Building the index of a large vault is much faster. The last step took longer and
+  longer with more notes: on our busy Mac a vault of 1,000 notes went from 60 to 10
+  seconds without the vectors, and one of 8,000 notes, which had not finished after an
+  hour, took six minutes. The index and the screens are the same.
+- When a note's header cannot be read, the build now says so in one line with the first
+  few names. Search does not use the title and tags written there. It does use the file
+  name and the text. Some of these notes used to be left out of the graph index, and an
+  impossible date such as `2026-02-30` stopped the build. Now they are in it. That is so too for a
+  header that can be read but not kept in the index, for example one with both a number and a word as keys.
+- **When you update, do two things.** First, a search server that is already running stays
+  the old version until it is stopped. Restart the computer once, or paste this before you
+  update (macOS, Linux or WSL):
+
+  ```bash
+  (cd ~/.cache/thiscode/graphrag && p=$(lsof -t index/vault_graph.db | grep -Fx -f run/graphrag.pid) && ps -ww -o command= -p "$p" | grep -q search_server:app && lsof -t -a -p "$p" -iTCP:"$(sed -n 's/^GRAPHRAG_PORT=//p' engine.env)" -sTCP:LISTEN | xargs -t kill)
+  ```
+
+  It stops the server that the installer started, and only when that very process has this
+  index open and listens on the port in `engine.env`. Then it shows `kill` and a number.
+  If no number is shown, nothing was stopped: restart the computer.
+
+  Second, after the update run the new version's installer once. A plugin update puts the new
+  version into a folder of its own, and the engine in the old folder is used until the new
+  installer has run:
+
+  ```bash
+  bash "$(ls ~/.claude/plugins/cache/*/thiscode/1.6.1/scripts/install-graphrag.sh | head -n 1)" --apply
+  ```
+
+  If you use a git clone of ThisCode, run `bash scripts/install-graphrag.sh --apply` in its
+  folder after `git pull`. Then start the server as you always do.
+
+  **업데이트할 때 할 일은 두 가지입니다.** 첫째, 이미 켜져 있는 검색 서버는 끄기 전까지 옛 버전으로 남아
+  있습니다. 컴퓨터를 한 번 다시 켜거나, 업데이트하기 전에 위의 첫 명령을 터미널에 붙여 넣으세요. 설치
+  프로그램이 켠 서버가 이 색인을 열어 두고 `engine.env`에 적힌 포트에서 듣고 있을 때만 끄고, `kill`과
+  번호를 보여 줍니다. 번호가 나오지 않으면 아무것도 끄지 않은 것이니 컴퓨터를 다시 켜세요.
+
+  둘째, 업데이트한 뒤 새 버전의 설치 프로그램을 한 번 실행하세요. 플러그인은 새 버전을 다른 폴더에
+  깔기 때문에, 그전까지는 옛 폴더의 엔진이 쓰입니다. 플러그인으로 설치하셨으면 위의 둘째 명령을, git으로
+  받으셨으면 그 폴더에서 `git pull` 뒤에 `bash scripts/install-graphrag.sh --apply`를 실행하면 됩니다.
+  그다음 평소처럼 서버를 켜세요.
+- Otherwise there is nothing to do if the engine is already installed and works: the
+  screens and the search answers are the same as in 1.6.0.
+- On Ubuntu and Debian without the `python3-venv` package,
+  `install-graphrag.sh --apply` no longer stops and asks for an administrator's
+  install. It says so in one line, downloads pip's installer from
+  `https://bootstrap.pypa.io/get-pip.py` and puts pip only into the engine's own
+  Python folder. If that download fails, it says which package to install, as
+  before. Computers that have the package see no difference.
+- Inside WSL the installer warns when less than 5 GB is left on Windows C:. The
+  free space Linux shows there is the virtual disk's and can be far larger than
+  what the PC has left. It also says so in one line when the space on C: cannot
+  be read (no `/mnt/c`). It only warns.
+- On Linux (WSL too) without an NVIDIA graphics card, a first install now takes
+  the CPU build of torch and no longer downloads that card's packages, which are
+  several GB. It says so in one line. If the CPU build cannot be downloaded, the
+  install goes on as before. An engine that already has torch keeps it, and Macs
+  and computers with an NVIDIA card see no difference. If the card or its driver
+  is added later, switch to the graphics-card build like this:
+  `~/.cache/thiscode/graphrag/venv/bin/python -m pip uninstall -y torch`, then
+  `install-graphrag.sh --apply` again.
+- When another program uses port 8400, the search server can start on the next
+  free port. KM 2.0.6 asks for this (`GRAPHRAG_PORT_AUTO=1`) and writes the new
+  address into its own settings. The other program is left alone. One line says
+  which port was taken, and later starts stay on it: the number is kept in
+  `~/.cache/thiscode/graphrag/engine.env`. A search server that already serves
+  the same index is used as it is, also when it is busy and answers late; one line
+  says so when the wait is longer than ten seconds. Without the switch the start
+  stops, as before. `--help` names the new switch.
+- Changed behavior, for people with more than one index: a search server counts as
+  running only when the program that listens on the port has this very index open,
+  also while it is still loading its models. When that cannot be told, it is
+  treated like any other program.
+  - Without the switch, when another index's search server has the port,
+    `--serve` and `--apply` used to say "already healthy". Now they leave it
+    alone, start nothing and stop with exit code 7, as they do for any other
+    program. `--apply` says first that the engine itself is installed.
+  - `--serve` no longer stops another index's server that it started earlier, and
+    does not stop this index's server when it has to move and there is no port to
+    move to.
+    When this index's server cannot be seen to listen on its port, for example because
+    it is just starting or stopping, `--serve` leaves it alone, starts nothing and stops
+    with exit code 7. A server that is slow to stop is waited for, up to two minutes.
+  - `--apply` does not write a port into `engine.env` that somebody else is using.
+    It keeps the port this index had, or leaves the line out until the server
+    has started.
+  - `--check` says "running" only for this index's server.
+- Changed behavior: running `install-graphrag.sh` again without `GRAPHRAG_PORT`
+  keeps the port in `engine.env` of the same index, in every mode. Before, a
+  second `--apply` put it back to 8400. If you never chose another port, or the
+  number there cannot be a port, it is 8400 as before.
+---
+
 ## 2026-12-25 — Check your notes if you built the index with --apply
 
 [한국어 안내](#노트-확인-안내)
@@ -38,7 +208,7 @@ Our own page `docs/BENCHMARK.md` told you to do so until today. We are sorry.
 These do not write into your notes: `build` and `sync` without `--apply`,
 `sync --direction to-db`, and `install-graphrag.sh --apply`, which is a different command.
 
-**What can have happened:** `--apply` writes `graph_entity`, `graph_community` and
+**What can have happened:** before 1.6.1, `--apply` wrote `graph_entity`, `graph_community` and
 `graph_connections` into the header of a note (the part between the two `---` at the
 top). To do that it wrote the whole header anew, so in the notes it wrote to:
 
@@ -128,7 +298,9 @@ notes from before and after that day.
 - If you cannot tell where a header ends or which one is right, stop. Keep both copies and
   leave the note as it is.
 
-**From now on:** build the index without `--apply`. Search does not need the graph lines.
+**Since ThisCode 1.6.1** the engine no longer writes into your notes, also with `--apply`.
+With an older version, build the index without `--apply`. Search does not need the graph
+lines. Updating does not bring back what was already changed.
 
 ### 노트 확인 안내
 
@@ -139,8 +311,8 @@ notes from before and after that day.
 노트에 쓰지 않는 것은 `--apply`를 붙이지 않은 `build`와 `sync`, `sync --direction to-db`,
 그리고 다른 명령인 `install-graphrag.sh --apply`입니다.
 
-**생겼을 수 있는 일:** `--apply`는 노트 머리말(맨 위 `---` 두 줄 사이)에 `graph_entity`,
-`graph_community`, `graph_connections`를 써넣습니다. 이때 머리말 전체를 다시 쓰면서, 그 노트에
+**생겼을 수 있는 일:** 1.6.1 전의 `--apply`는 노트 머리말(맨 위 `---` 두 줄 사이)에 `graph_entity`,
+`graph_community`, `graph_connections`를 써넣었습니다. 이때 머리말 전체를 다시 쓰면서, 그 노트에
 이런 변화가 생겼을 수 있습니다.
 
 - 머리말의 값이 바뀜. 예를 들어 `12:30`은 `750`, `0012`는 `10`, `1.10`은 `1.1`, `no`는 `false`가
@@ -222,7 +394,9 @@ PY
 - 머리말이 어디서 끝나는지, 어느 쪽이 맞는지 모르겠으면 고치지 마세요. 사본 둘을 보관하고 노트는
   그대로 두세요.
 
-**앞으로는** `--apply` 없이 색인을 만드세요. 검색에는 graph 줄이 필요하지 않습니다.
+**ThisCode 1.6.1부터는** `--apply`를 붙여도 노트를 건드리지 않습니다. 그 전 버전을 쓰신다면 `--apply`
+없이 색인을 만드세요. 검색에는 graph 줄이 필요하지 않습니다. 업데이트해도 이미 바뀐 내용이 저절로
+돌아오지는 않습니다.
 
 ---
 

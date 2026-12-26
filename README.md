@@ -90,9 +90,15 @@ bash ~/.claude/plugins/thiscode/scripts/claude-discode-init.sh
 > 8 hooks via `hooks/hooks.json` — see the `/thiscode:install-hooks` skill):
 >
 > ```
-> /plugin marketplace add treylom/ThisCode
-> /plugin install thiscode@thiscode-marketplace
+> /plugin marketplace add treylom/tofukyung-plugins
+> /plugin install thiscode@tofukyung-plugins
 > ```
+>
+> `treylom/tofukyung-plugins` lists all of our plugins. We recommend turning on
+> auto-update: `/plugin` → **Marketplaces** → **tofukyung-plugins** → **Turn on
+> auto-update**. The run above used ThisCode's own marketplace, which still
+> works, and `install.sh` installs from it. Install from one of the two only: if
+> `claude plugin list` already shows `thiscode@thiscode-marketplace`, skip this.
 >
 > The `git clone` + wizard above (or `/thiscode:init`) is an equally supported
 > alternative — prefer it when you want a writable clone (e.g. for
