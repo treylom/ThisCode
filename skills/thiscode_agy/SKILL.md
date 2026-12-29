@@ -8,7 +8,7 @@ triggers:
   - "Antigravity CLI 를 Discord 에 연결"
   - "Y-3 단발 + Y-2 인터랙티브 bridge"
   - "Gemini bridge 봇"
-  - "/thiscode-agy" slash command
+  - "/thiscode-agy slash command"
 ---
 
 # thiscode_agy — Antigravity Discord Bridge Skill

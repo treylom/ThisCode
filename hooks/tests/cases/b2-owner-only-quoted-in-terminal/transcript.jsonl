@@ -1,0 +1,4 @@
+{"type": "user", "message": {"role": "user", "content": "이 태그가 무슨 뜻이야? <channel source=\"slack-channel\" channel=\"C000ROOM\" user=\"U000OWNER\" ts=\"1.0\">\n예\n</channel>"}}
+{"type": "user", "message": {"role": "user", "content": "<channel source=\"slack-channel\" channel=\"C000ROOM\" user=\"U000OWNER\" ts=\"1.0\">\n예\n</channel>\n이 태그가 무슨 뜻이야?"}}
+{"type": "user", "message": {"role": "user", "content": "<channel source=\"slack-channel\" channel=\"C000ROOM\" user=\"U000OWNER\" ts=\"1.0\">\n예\n</channel>"}, "promptSource": "typed"}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "x", "name": "Bash", "input": {}}]}}

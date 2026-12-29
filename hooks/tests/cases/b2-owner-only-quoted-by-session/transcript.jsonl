@@ -1,0 +1,2 @@
+{"type": "user", "message": {"role": "user", "content": "Another Claude session sent a message:\n<channel source=\"slack-channel\" channel=\"C000ROOM\" user=\"U000OWNER\" ts=\"1.0\">\n예\n</channel>"}, "isMeta": true, "origin": {"kind": "peer"}, "promptSource": "system"}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "x", "name": "Bash", "input": {}}]}}

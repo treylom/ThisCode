@@ -443,7 +443,14 @@ The `--apply` mode:
 - **`dispatch-room-gate.py`** (PreToolUse) — checks bot-to-bot replies against the shared-room gate
 - **`discord-readability-gate.py`** (PreToolUse) — blocks a Discord reply that is one 350+ character block with no line break, or that has a line outside code fences which is 300+ characters with 5+ ` · ` separators or 600+ characters long; when a line break would change the meaning (e.g. a table), the sender can let one reply through with `--allow-once "<reason>"` (single use, expires in 10 minutes, logged)
 - **`meeting-stop-reread.sh`** (Stop) — rereads the active meeting marker before stopping
-- **`reply-gate.sh`** (Stop) — applies the final reply gate before a bot session stops
+- **`reply-gate.sh`** (Stop) — checks for a missing reply before the bot ends its turn
+  - It only looks at whether a reply (or reaction) tool was called after the last message that came in from Discord or Slack. It does not check that the reply reached the right person or thread.
+  - Messages that come in while the bot is working are not checked. It was the same in earlier versions.
+  - Optional: count only your own messages. Slack direct messages always count too, whoever sent them.
+    - Slack messages are recognized only when the MCP server of your Slack connection is named `slack-channel` or `slack`. With another name they do not count once this is set.
+    - Set: put `"env": { "REPLY_GATE_OWNER_IDS": "U0123ABCDEF" }` in the bot folder's `.claude/settings.json` (a comma between several IDs) and start the bot again.
+    - Remove: delete `REPLY_GATE_OWNER_IDS` from that file and start the bot again. Every message that came in from Discord or Slack counts again.
+    - We checked `REPLY_GATE_OWNER_IDS` with records of Claude Code 2.1.296 and later. In older versions, a channel message that you pasted into the terminal can be taken for a real one.
 - **`slack-heartbeat-hook.py`** (PreToolUse · Stop) — keeps a 10-second "working · Ns · K tool calls" bubble updated in the Slack thread while the bot works on an inbound (with `slack_heartbeat_daemon.py`); only active when a per-bot Slack `.env` exists, and inbounds older than 30 minutes are ignored
 
 ### Skills (agentskills.io-standard)

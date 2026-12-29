@@ -453,7 +453,14 @@ bash scripts/install-graphrag.sh --apply     # venv 생성 + pip install + nohup
 - **`dispatch-room-gate.py`** (PreToolUse) — 봇 간 답장에 공유 회의실 규칙 적용
 - **`discord-readability-gate.py`** (PreToolUse) — 줄바꿈 없이 350자 이상인 덩어리, 또는 코드 블록 밖에서 ` · ` 5개 이상으로 이은 300자 이상 줄이나 600자 이상 줄이 든 Discord 답장을 막음(다시 쓰게 함) · 표처럼 줄바꿈이 뜻을 바꿀 때만 보내는 쪽이 `--allow-once "<사유>"` 로 한 번 통과(1회용 · 10분 안 · 기록 남음)
 - **`meeting-stop-reread.sh`** (Stop) — 종료 전 활성 회의 표식 재확인
-- **`reply-gate.sh`** (Stop) — 세션 종료 전 최종 답장 게이트 적용
+- **`reply-gate.sh`** (Stop) — 응답을 끝내기 전에 빠진 답장이 있는지 확인
+  - Discord·Slack에서 들어온 마지막 메시지 뒤에 답장(또는 이모지 반응) 기능을 실행했는지만 봅니다. 답이 알맞은 사람이나 스레드에 전달됐는지는 확인하지 않습니다.
+  - 봇이 일하는 도중에 들어온 메시지는 이 검사에서 빠집니다. 앞 버전도 같았습니다.
+  - 내가 보낸 메시지만 확인하게 할 수도 있습니다(선택). 이때도 Slack DM은 누가 보냈든 함께 확인합니다.
+    - Slack 연결에 쓰는 MCP 서버의 이름이 `slack-channel`이나 `slack`일 때만 Slack 메시지로 알아봅니다. 다른 이름이면, 이 설정을 한 뒤에는 Slack 메시지를 확인하지 않습니다.
+    - 설정하기: 봇 폴더의 `.claude/settings.json`에 `"env": { "REPLY_GATE_OWNER_IDS": "U0123ABCDEF" }`를 넣고(ID가 여럿이면 쉼표로 구분) 봇을 다시 켭니다.
+    - 해제하기: 그 파일에서 `REPLY_GATE_OWNER_IDS`를 지우고 봇을 다시 켭니다. 다시 Discord·Slack에서 들어온 모든 메시지를 확인합니다.
+    - `REPLY_GATE_OWNER_IDS`는 Claude Code 2.1.296 이후의 기록으로 확인했습니다. 그보다 옛 버전에서는 터미널에 붙여 넣은 채널 메시지를 실제 메시지로 볼 수 있습니다.
 - **`slack-heartbeat-hook.py`** (PreToolUse · Stop) — 봇이 Slack 인바운드를 처리하는 동안 스레드의 「작업 중 · N초 · 도구 호출 K회」 말풍선을 10초마다 갱신 (`slack_heartbeat_daemon.py` 와 함께) · 봇별 Slack `.env` 가 있을 때만 동작, 30분 넘은 인바운드는 무시
 
 ### 스킬 (agentskills.io 표준)

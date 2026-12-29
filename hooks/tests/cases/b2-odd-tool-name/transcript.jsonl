@@ -1,0 +1,2 @@
+{"type": "user", "message": {"role": "user", "content": "<channel source=\"slack\">글</channel>"}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "x", "name": 5, "input": {}}]}}

@@ -1,0 +1,2 @@
+{"type": "user", "message": {"role": "user", "content": "<channel source=\"plugin:discord:discord\" user=\"a>b\" user_id=\"U000OWNER\">주인 글</channel>"}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "x", "name": "Bash", "input": {}}]}}

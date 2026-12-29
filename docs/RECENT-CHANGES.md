@@ -27,6 +27,46 @@ auto-activate. The `/thiscode:setup` skill drives this step.
 
 ---
 
+## 2026-12-30 — ThisCode 1.6.2 The reply check is lighter in long conversations
+
+- The hook that checks for an unanswered Discord or Slack message before the bot ends its turn
+  (`hooks/reply-gate.sh`) now reads the conversation record from its end, not all of it at once. On our Mac, with
+  a record of 129 MB, it used less than 50 MB of memory instead of 1.3 GB and took around 0.4 seconds instead of 0.6 to 1.6.
+  A record with a very long single line needs more.
+- New and optional: `REPLY_GATE_OWNER_IDS`. Set it to your own account ID and the check counts only the messages
+  from that account and Slack direct messages. Messages between bots no longer trip the check. Without it, every message
+  that came in from Discord or Slack counts, as before. Put it in the `.claude/settings.json` of the bot's folder, with a comma
+  between IDs, and start the bot again. The README says how to remove it and what the check does not see:
+
+  ```json
+  { "env": { "REPLY_GATE_OWNER_IDS": "U0123ABCDEF,123456789012345678" } }
+  ```
+
+- Fixed: Claude Code could not read the name and description of the `thiscode-agy` skill, because of a quotation mark in the wrong place.
+- To get these changes, update the plugin and start the bot again. If you use the search engine (GraphRAG) and installed
+  ThisCode as a plugin, also run the new version's installer once:
+  Claude Code removes the old version's folder about two weeks after an update, and the engine there goes with it.
+
+  ```bash
+  bash "$(ls ~/.claude/plugins/cache/*/thiscode/1.6.2/scripts/install-graphrag.sh | head -n 1)" --apply
+  ```
+
+**한국어 — 긴 대화에서 답장 확인이 가벼워졌습니다**
+
+- 봇이 응답을 끝내기 전에 답하지 않은 Discord·Slack 메시지가 있는지 확인하는 자동 검사(훅,
+  `hooks/reply-gate.sh`)가 이제 대화 기록을 한꺼번에 읽지 않고 끝에서부터 읽습니다. 저희 맥에서 129MB짜리 기록으로 재 보니 메모리는 1.3GB에서 50MB
+  아래로, 시간은 0.6~1.6초에서 0.4초 안팎으로 줄었습니다. 기록에 아주 긴 줄이 있으면 메모리를 더 씁니다.
+- 새 설정 `REPLY_GATE_OWNER_IDS`가 생겼습니다. 꼭 설정하지 않아도 됩니다. 내 계정 ID를 적어 두면 그 계정이 보낸 메시지와 Slack
+  DM만 확인하므로, 봇끼리 주고받은 메시지 때문에 답장 확인에 걸리지 않습니다. 적지 않으면 예전처럼
+  Discord·Slack에서 들어온 메시지를 모두 확인합니다. 봇 폴더의 `.claude/settings.json`에 위의 첫 예시처럼 적고(ID가 여럿이면 쉼표로 구분) 봇을 다시 켜세요.
+  해제하는 법과 이 검사가 확인하지 못하는 점은 README.ko.md의 `reply-gate.sh` 항목에 있습니다.
+- 고침: 따옴표 하나가 잘못된 자리에 있어 Claude Code가 `thiscode-agy` 스킬의 이름과 설명을 읽지 못하던 문제를 고쳤습니다.
+- 이번 변경을 적용하려면 플러그인을 업데이트하고 봇을 다시 켜세요. 검색 엔진(GraphRAG)을 쓰면서 ThisCode를
+  플러그인으로 설치하셨다면, 위의 둘째 명령으로 새 버전 설치 프로그램도 한 번 실행하세요. Claude Code는 업데이트 뒤
+  2주쯤 지나면 옛 버전 폴더를 지우는데, 이때 그 안에 들어 있던 검색 엔진도 함께 지워집니다.
+
+---
+
 ## 2026-12-26 — ThisCode 1.6.1 GraphRAG install and index fixes
 
 - **Turned off: the engine no longer writes into your notes.** `build --apply` and
@@ -130,7 +170,7 @@ auto-activate. The `/thiscode:setup` skill drives this step.
   installer has run:
 
   ```bash
-  bash "$(ls ~/.claude/plugins/cache/*/thiscode/1.6.1/scripts/install-graphrag.sh | head -n 1)" --apply
+  bash "$(ls ~/.claude/plugins/cache/*/thiscode/1.6.2/scripts/install-graphrag.sh | head -n 1)" --apply
   ```
 
   If you use a git clone of ThisCode, run `bash scripts/install-graphrag.sh --apply` in its

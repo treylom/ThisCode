@@ -1,0 +1,2 @@
+{"type": "user", "message": {"role": "user", "content": "<channel source=\"plugin:discord:discord\" chat_id=\"1\" message_id=\"2\" user=\"somebody\" user_id=\"U000OWNER\" ts=\"1.0\">\n글\n</channel>"}, "isMeta": true, "origin": {"kind": "channel", "server": "plugin:discord:discord"}, "promptSource": "system", "turnOrigin": {"kind": "peer"}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "x", "name": "Bash", "input": {}}]}}

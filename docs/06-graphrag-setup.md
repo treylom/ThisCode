@@ -46,7 +46,7 @@ A search server that is already running stays the old version until it is stoppe
 After the update, run the new version's installer once: a plugin update puts the new version into a folder of its own, and the engine in the old folder is used until then. In a git clone, run `bash scripts/install-graphrag.sh --apply` after `git pull`. With the plugin:
 
 ```bash
-bash "$(ls ~/.claude/plugins/cache/*/thiscode/1.6.1/scripts/install-graphrag.sh | head -n 1)" --apply
+bash "$(ls ~/.claude/plugins/cache/*/thiscode/1.6.2/scripts/install-graphrag.sh | head -n 1)" --apply
 ```
 
 ## 문제 해결

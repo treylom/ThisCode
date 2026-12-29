@@ -1,0 +1,4 @@
+{"type":"user","message":{"role":"user","content":"<channel source=\"slack\" channel=\"C000ROOM\" user=\"U000OWNER\">주인 글</channel>"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"x","name":"mcp__slack-channel__reply","input":{}}]}}
+{"type":"user","message":{"role":"user","content":"<channel source=\"slack\" channel=\"C000ROOM\" user=\"U000PEER\">봇 글</channel>"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"확인"}]}}
